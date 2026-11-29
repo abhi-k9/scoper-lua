@@ -1,5 +1,6 @@
 -- Stateless scope compilation shared by state, search and the CDB worker.
 local Path = require("scoper.path")
+local Platform = require("scoper.platform")
 local M = {}
 
 function M.compile(scope, cwd)
@@ -152,7 +153,7 @@ end
 -- Search roots never require scanning a whole filesystem to expand a glob.
 -- The exact matcher is normative; adapters must not broaden these results.
 function M.query(scope, root, enabled)
-  scope = vim.deepcopy(scope or { include = {}, exclude = {} })
+  scope = Platform.copy(scope or { include = {}, exclude = {} })
   if enabled == false or (#(scope.include or {}) == 0 and #(scope.exclude or {}) == 0) then
     return {
       roots = nil,
@@ -176,7 +177,7 @@ function M.query(scope, root, enabled)
       if path == "" then path = "/" end
       if path:match("^%a:$") then path = path .. "/" end
     end
-    local stat = vim.uv.fs_stat(path)
+    local stat = Platform.uv.fs_stat(path)
     if stat and (stat.type == "directory" or stat.type == "file") then
       local key = Path.key(path)
       if not seen[key] then
@@ -191,7 +192,7 @@ function M.query(scope, root, enabled)
     restricted = true,
     in_scope = matches,
     matches = matches,
-    excludes = vim.deepcopy(scope.exclude or {}),
+    excludes = Platform.copy(scope.exclude or {}),
     missing = missing,
   }
 end

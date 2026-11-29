@@ -18,6 +18,7 @@
 -- Path-valued results use forward slashes regardless of OS, matching the form
 -- expected by Neovim and picker integrations.
 
+local Platform = require("scoper.platform")
 local M = {}
 
 -- ---------------------------------------------------------------------------
@@ -25,7 +26,7 @@ local M = {}
 -- run the Windows rules on every OS, so everything below reads this flag
 -- (and passes it to vim.fs.normalize) instead of asking the OS again.
 -- ---------------------------------------------------------------------------
-M.is_windows = vim.uv.os_uname().sysname:match("Windows") ~= nil
+M.is_windows = Platform.uv.os_uname().sysname:match("Windows") ~= nil
 
 -- ---------------------------------------------------------------------------
 -- The global working directory (`:cd`), not the window or tab one (`:lcd`,
@@ -33,7 +34,7 @@ M.is_windows = vim.uv.os_uname().sysname:match("Windows") ~= nil
 -- and follows `:cd` only.
 -- ---------------------------------------------------------------------------
 function M.cwd()
-  return vim.fn.getcwd(-1, -1)
+  return Platform.cwd()
 end
 
 -- ---------------------------------------------------------------------------
@@ -57,7 +58,7 @@ function M.normalize(path, opts)
   if path:sub(1, 1) == "~" and #path > 1 and path:sub(2, 2) ~= "/" then
     if not M.is_windows or path:sub(2, 2) ~= "\\" then path = "./" .. path end
   end
-  path = vim.fs.normalize(path, {
+  path = Platform.normalize(path, {
     expand_env = (opts and opts.expand_env) == true,
     win = M.is_windows,
   })
@@ -87,7 +88,7 @@ end
 -- this also handles globs and not-yet-created descendants. Unlike realpath,
 -- GetLongPathName keeps symbolic links logical. The caller owns the cache.
 function M.expand_short(path, cache)
-  if not M.is_windows or not path:find("~", 1, true) or vim.fn.has("win32") == 0 then
+  if not M.is_windows or not path:find("~", 1, true) or not Platform.native_windows() then
     return path
   end
   local pos, last = 1, nil
@@ -153,8 +154,8 @@ end
 -- Windows keeps one per drive; with the Windows rules forced on another OS
 -- (specs) the drive root stands in.
 function M._drive_cwd(drive)
-  if vim.fn.has("win32") == 1 then
-    local ok, dir = pcall(vim.fs.abspath, drive .. ".")
+  if Platform.native_windows() then
+    local ok, dir = pcall(Platform.drive_cwd, drive)
     if ok then return M.normalize(dir) end
   end
   return drive .. "/"
@@ -260,7 +261,7 @@ end
 local function compiled(pattern)
   local matcher = glob_cache[pattern]
   if matcher == nil then
-    local ok, m = pcall(vim.glob.to_lpeg, glob_source(pattern))
+    local ok, m = pcall(Platform.compile_glob, glob_source(pattern))
     matcher = ok and m or false
     if ok and pattern:sub(1, 2) == "//" then
       matcher = {
@@ -271,7 +272,7 @@ local function compiled(pattern)
     end
     glob_cache[pattern] = matcher
     if not ok then
-      vim.notify(("Scoper: invalid glob %q is ignored"):format(pattern), vim.log.levels.WARN)
+      Platform.warn(("Scoper: invalid glob %q is ignored"):format(pattern))
     end
   end
   return matcher
@@ -283,7 +284,7 @@ end
 function M.valid_glob(pattern)
   if not pattern:find("[^/]") then return false end
   for _, p in ipairs({ pattern, (pattern:gsub("/+$", "")), (pattern:gsub("^/+", "")) }) do
-    if not pcall(vim.glob.to_lpeg, glob_source(p)) then return false end
+    if not pcall(Platform.compile_glob, glob_source(p)) then return false end
   end
   return true
 end
@@ -398,13 +399,13 @@ end
 -- Check whether a path resolves to a directory. Used by :ScoperAdd to warn
 -- on typos and by active_dirs() to filter include entries.
 --
--- Uses vim.uv.fs_stat which DOES follow symlinks: if a scope includes
+-- Uses Platform.uv.fs_stat which DOES follow symlinks: if a scope includes
 -- `vendored -> ../shared`, that's a directory as far as Scoper is
 -- concerned. (Logical-not-resolved matching applies to glob exclusion
 -- against scope members — not to existence checks.)
 -- ---------------------------------------------------------------------------
 function M.is_dir(path)
-  local stat = vim.uv.fs_stat(path)
+  local stat = Platform.uv.fs_stat(path)
   return stat ~= nil and stat.type == "directory"
 end
 

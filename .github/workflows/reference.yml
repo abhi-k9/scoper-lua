@@ -2,9 +2,9 @@ name: Scoper reference behavior
 on:
   workflow_dispatch:
   push:
-    paths: ['validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
   pull_request:
-    paths: ['validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
 permissions:
   contents: read
 jobs:
@@ -65,3 +65,15 @@ jobs:
           nvim --headless --noplugin -u NONE -l tests/run.lua
       - name: Cross-process C++ fixture
         run: python validation/baseline.py reference --units 128 --runs 3 --pairs 3
+      - name: Run the extracted plugin suite
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
+        run: nvim --headless --noplugin -u NONE -l tests/run.lua
+      - name: Build and exercise the standalone executable
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          python validation/runtime.py "$RUNNER_TEMP/luvi$suffix"
+          python scripts/build.py --luvi "$RUNNER_TEMP/luvi$suffix" --output "$RUNNER_TEMP/scoper$suffix"
+          python validation/portable.py "$RUNNER_TEMP/scoper$suffix" reference
