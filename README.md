@@ -2,6 +2,16 @@
 
 This repository contains the Stage 1 validation baseline for extracting Scoper from the Neovim configuration. The working plugin is in [the pinned reference checkout](https://github.com/abhi-k9/nvim-config/tree/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/scoper.nvim). Install the plugin from there during review.
 
+## Architecture review
+
+The proposed design shares the same Lua core between Neovim and a standalone CLI. Synchronous picker and explorer predicates stay in the editor process. Cold compilation database work runs in a child. The measurements and design decisions are available for review before implementation.
+
+- [Existing behavior and dependency boundaries](docs/reference-behavior.md)
+- [Reference tests, performance and confirmed issues](docs/validation.md)
+- [Architecture decision, alternatives and storage migration](docs/architecture.md)
+- [Proposed CLI and versioned machine interface](docs/interface.md)
+- [Implementation sequence and editor feasibility](docs/rollout.md)
+
 ## Reproduce the baseline
 
 Use Python 3.9+, Git, Neovim 0.12.6 and ripgrep. Run from this repository. The checkout commands require network access. An existing clean checkout at the same revision works offline.
