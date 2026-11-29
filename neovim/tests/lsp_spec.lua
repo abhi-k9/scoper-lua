@@ -1,0 +1,1019 @@
+-- tests/lsp_spec.lua
+--
+-- Unit tests for scoper.lsp: the compile_commands scope filter and its
+-- cache, the clangd cmd, and the restart logic. Clients are fakes behind
+-- stubbed vim.lsp.get_clients / get_client_by_id, so no clangd is needed.
+--
+-- The filter rule that is easiest to get wrong: a RELATIVE `file` in a
+-- compile_commands entry is resolved against that entry's own `directory`
+-- (per the JSON Compilation Database spec), NOT against nvim's cwd.
+
+local lsp = require("scoper.lsp")
+local State = require("scoper.state")
+local Path = require("scoper.path")
+
+-- A throwaway project with build/compile_commands.json (src/a.c, lib/b.c)
+-- as the global cwd and loaded state, and stdpath("data") / ("cache") in
+-- temp dirs. `sub` puts the project below a temp dir instead of at it.
+local function setup_project(sub)
+  local base = vim.fn.tempname()
+  local p = {
+    base = base,
+    root = Path.normalize(sub and (base .. "/" .. sub) or base),
+    prev = vim.fn.getcwd(),
+    env = { vim.env.XDG_DATA_HOME, vim.env.XDG_CACHE_HOME },
+    data = vim.fn.tempname(),
+    cache = vim.fn.tempname(),
+  }
+  vim.env.XDG_DATA_HOME, vim.env.XDG_CACHE_HOME = p.data, p.cache
+  for _, d in ipairs({ "src", "lib", "build" }) do
+    vim.fn.mkdir(p.root .. "/" .. d, "p")
+  end
+  p.cc = p.root .. "/build/compile_commands.json"
+  function p.entry(file)
+    return { directory = p.root .. "/build", file = p.root .. "/" .. file, command = "cc -c x.c" }
+  end
+  function p.write_cc(extra)
+    local entries = vim.list_extend({ p.entry("src/a.c"), p.entry("lib/b.c") }, extra or {})
+    vim.fn.writefile({ vim.json.encode(entries) }, p.cc)
+  end
+  p.write_cc()
+  vim.fn.chdir(p.root)
+  State.load()
+  return p
+end
+
+local function teardown_project(p)
+  vim.fn.chdir(p.prev)
+  vim.env.XDG_DATA_HOME, vim.env.XDG_CACHE_HOME = p.env[1], p.env[2]
+  for _, d in ipairs({ p.base, p.data, p.cache }) do
+    vim.fn.delete(d, "rf")
+  end
+end
+
+local function read_json(file)
+  return vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
+end
+
+local function flag(dir)
+  return "--compile-commands-dir=" .. Path.normalize(dir)
+end
+
+describe("scoper.lsp._reattach", function()
+  it("re-fires ONLY the vim.lsp.enable FileType handlers on C-family buffers", function()
+    local lsp_hits, other_hits = 0, 0
+    -- vim.lsp.enable() normally owns this group; recreate it for the test.
+    local g = vim.api.nvim_create_augroup("nvim.lsp.enable", { clear = false })
+    local other = vim.api.nvim_create_augroup("scoper_test_other", { clear = true })
+    local id1 = vim.api.nvim_create_autocmd("FileType", {
+      group = g,
+      callback = function()
+        lsp_hits = lsp_hits + 1
+      end,
+    })
+    vim.api.nvim_create_autocmd("FileType", {
+      group = other,
+      callback = function()
+        other_hits = other_hits + 1
+      end,
+    })
+
+    local cpp = vim.api.nvim_create_buf(true, false)
+    vim.bo[cpp].filetype = "cuda" -- also covers the cuda entry
+    local txt = vim.api.nvim_create_buf(true, false)
+    vim.bo[txt].filetype = "text"
+    lsp_hits, other_hits = 0, 0
+
+    lsp._reattach()
+
+    assert.are.equal(1, lsp_hits)
+    assert.are.equal(0, other_hits)
+
+    vim.api.nvim_del_autocmd(id1)
+    vim.api.nvim_del_augroup_by_id(other)
+    vim.api.nvim_buf_delete(cpp, { force = true })
+    vim.api.nvim_buf_delete(txt, { force = true })
+  end)
+
+  it("re-fires only the buffers it is given", function()
+    local g = vim.api.nvim_create_augroup("nvim.lsp.enable", { clear = true })
+    local hits = {}
+    vim.api.nvim_create_autocmd("FileType", {
+      group = g,
+      callback = function(ev)
+        table.insert(hits, ev.buf)
+      end,
+    })
+    local a, b = vim.api.nvim_create_buf(true, false), vim.api.nvim_create_buf(true, false)
+    vim.bo[a].filetype = "c"
+    vim.bo[b].filetype = "c"
+    hits = {}
+
+    lsp._reattach({ b })
+
+    assert.are.same({ b }, hits)
+    vim.api.nvim_del_augroup_by_id(g)
+    vim.api.nvim_buf_delete(a, { force = true })
+    vim.api.nvim_buf_delete(b, { force = true })
+  end)
+
+  it("warns instead when clangd isn't started by vim.lsp.enable()", function()
+    pcall(vim.api.nvim_del_augroup_by_name, "nvim.lsp.enable")
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.bo[buf].filetype = "cpp"
+    local orig, msg = vim.notify, nil
+    vim.notify = function(m)
+      msg = m
+    end
+
+    lsp._reattach({ buf })
+
+    vim.notify = orig
+    assert.is_truthy(msg and msg:find("vim.lsp.enable", 1, true))
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+end)
+
+describe("scoper.lsp._filter_entries", function()
+  local orig_matcher
+
+  before_each(function()
+    orig_matcher = State.matcher
+  end)
+
+  after_each(function()
+    State.matcher = orig_matcher
+  end)
+
+  -- Replaces the scope with `accept` (default: everything) and returns the
+  -- list of paths it gets asked about.
+  local function stub_scope(accept)
+    local seen = {}
+    State.matcher = function()
+      return function(file)
+        table.insert(seen, file)
+        return accept == nil or accept(file)
+      end
+    end
+    return seen
+  end
+
+  it("resolves a relative file against the entry's directory, not cwd", function()
+    local seen = stub_scope()
+    lsp._filter_entries({ { file = "main.cpp", directory = "/proj/src" } }, "/somewhere/else")
+    assert.are.same({ "/proj/src/main.cpp" }, seen)
+  end)
+
+  it("passes an absolute file through unchanged", function()
+    local seen = stub_scope()
+    lsp._filter_entries({ { file = "/abs/x.cpp", directory = "/proj/src" } }, "/cwd")
+    assert.are.same({ "/abs/x.cpp" }, seen)
+  end)
+
+  it("keeps only the entries the scope accepts", function()
+    stub_scope(function(file)
+      return file == "/keep.cpp"
+    end)
+    local kept = lsp._filter_entries({
+      { file = "/keep.cpp", directory = "/d" },
+      { file = "/drop.cpp", directory = "/d" },
+    }, "/cwd")
+    assert.are.equal(1, #kept)
+    assert.are.equal("/keep.cpp", kept[1].file)
+  end)
+
+  it("skips entries that have no file field", function()
+    stub_scope()
+    local kept = lsp._filter_entries({
+      { directory = "/d" },
+      { file = "/x.cpp", directory = "/d" },
+    }, "/cwd")
+    assert.are.equal(1, #kept)
+  end)
+
+  it("prepares the scope once per pass, not once per entry", function()
+    local calls = 0
+    State.matcher = function()
+      calls = calls + 1
+      return function()
+        return true
+      end
+    end
+    lsp._filter_entries({ { file = "/a.c" }, { file = "/b.c" }, { file = "/c.c" } }, "/cwd")
+    assert.equals(1, calls)
+  end)
+end)
+
+describe("scoper.lsp filtered compile_commands", function()
+  local p
+
+  before_each(function()
+    p = setup_project()
+    State.set_enabled(true)
+    State.add_paths("src")
+  end)
+
+  after_each(function()
+    teardown_project(p)
+  end)
+
+  it("writes the entries in scope and points clangd at them", function()
+    local dir, info, changed = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("1/2 entries kept", 1, true))
+    assert.is_true(changed)
+    local out = read_json(dir .. "/compile_commands.json")
+    assert.equals(1, #out)
+    assert.equals(flag(dir), lsp.clangd_cmd()[2])
+  end)
+
+  it(
+    "filters an exclude-only scope, caches it and restores unrestricted disabled behavior",
+    function()
+      State.clear_active()
+      State.add_excludes("lib/**")
+      local dir = lsp.write_filtered_compile_commands()
+      assert.same({ p.entry("src/a.c") }, read_json(dir .. "/compile_commands.json"))
+      local cached, info = lsp.write_filtered_compile_commands()
+      assert.equals(dir, cached)
+      assert.is_truthy(info:find("(cached)", 1, true))
+      State.add_excludes("**")
+      local empty = lsp.write_filtered_compile_commands()
+      assert.same({}, read_json(empty .. "/compile_commands.json"))
+      State.set_enabled(false)
+      assert.is_nil(lsp.write_filtered_compile_commands())
+      assert.equals(flag(p.root .. "/build"), lsp.clangd_cmd()[2])
+      assert.equals(2, #read_json(p.cc))
+    end
+  )
+
+  it("keeps full and filtered copies of a renamed database separate across toggles", function()
+    local named = p.root .. "/build/commands.json"
+    assert(vim.uv.fs_copyfile(p.cc, named))
+    State.set_database(named)
+    local filtered = assert(lsp.write_filtered_compile_commands())
+    assert.equals(1, #read_json(filtered .. "/compile_commands.json"))
+    State.set_enabled(false)
+    assert.is_nil(lsp.write_filtered_compile_commands({ stale_ok = true }))
+    local full = assert(lsp.write_filtered_compile_commands())
+    assert.equals(2, #read_json(full .. "/compile_commands.json"))
+    State.set_enabled(true)
+    assert.equals(filtered, lsp.write_filtered_compile_commands({ stale_ok = true }))
+    assert.equals(2, #read_json(full .. "/compile_commands.json"))
+  end)
+
+  it("reuses the previous result while nothing changed", function()
+    lsp.write_filtered_compile_commands()
+    local _, info, changed = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("(cached)", 1, true))
+    assert.is_false(changed)
+  end)
+
+  it("repairs a truncated cached database instead of blessing its damaged size", function()
+    local dir = lsp.write_filtered_compile_commands()
+    local output = dir .. "/compile_commands.json"
+    vim.fn.writefile({ "[" }, output)
+
+    local _, _, changed = lsp.write_filtered_compile_commands()
+
+    assert.is_true(changed)
+    assert.equals(1, #read_json(output))
+    local _, info = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("(cached)", 1, true))
+  end)
+
+  it("repairs same-size external edits to a cached database", function()
+    local dir = lsp.write_filtered_compile_commands()
+    local output = dir .. "/compile_commands.json"
+    local original = vim.fn.readfile(output)
+    local changed = original[1]:gsub("src/a%.c", "src/z.c")
+    assert.equals(#original[1], #changed)
+    vim.fn.writefile({ changed }, output)
+    local future = os.time() + 2
+    vim.uv.fs_utime(output, future, future)
+
+    local _, _, repaired = lsp.write_filtered_compile_commands()
+
+    assert.is_true(repaired)
+    assert.same(original, vim.fn.readfile(output))
+  end)
+
+  it("rebuilds corrupt metadata instead of raising from its stamp or counters", function()
+    local dir = lsp.write_filtered_compile_commands()
+    local meta_path = vim.fs.dirname(vim.fs.dirname(dir)) .. "/.scoper-meta.json"
+    local meta = read_json(meta_path)
+    meta.out_stamp = 42
+    vim.fn.writefile({ vim.json.encode(meta) }, meta_path)
+    assert.is_string(lsp.write_filtered_compile_commands())
+    meta = read_json(meta_path)
+    meta.kept = "invalid"
+    vim.fn.writefile({ vim.json.encode(meta) }, meta_path)
+    assert.is_string(lsp.write_filtered_compile_commands())
+    local _, info = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("(cached)", 1, true))
+  end)
+
+  it("does not serve a known-truncated database while its refresh is pending", function()
+    local dir = lsp.write_filtered_compile_commands()
+    vim.fn.writefile({ "[" }, dir .. "/compile_commands.json")
+
+    local stale_dir, info, _, stale = lsp.write_filtered_compile_commands({ stale_ok = true })
+
+    assert.is_nil(stale_dir)
+    assert.equals("filter pending", info)
+    assert.is_true(stale)
+  end)
+
+  it("isolates changed scope contents even when they filter to the same entries", function()
+    local old_dir = lsp.write_filtered_compile_commands()
+    State.add_excludes("**/nothing/**")
+    local dir, info, changed = lsp.write_filtered_compile_commands()
+    assert.is_nil(info:find("(cached)", 1, true))
+    assert.is_true(changed)
+    assert.is_not.equal(old_dir, dir)
+    assert.are.same(
+      read_json(old_dir .. "/compile_commands.json"),
+      read_json(dir .. "/compile_commands.json")
+    )
+
+    State.remove_excludes("**/nothing/**")
+    local restored, cached = lsp.write_filtered_compile_commands()
+    assert.equals(old_dir, restored)
+    assert.is_truthy(cached:find("(cached)", 1, true))
+  end)
+
+  it("keeps divergent same-named scopes isolated when their writes interleave", function()
+    local Util = require("scoper.util")
+    local original_write, interleaved, other_dir = Util.atomic_write, false, nil
+    Util.atomic_write = function(path, lines)
+      local ok, err = original_write(path, lines)
+      if not interleaved and path:match("/compile_commands%.json$") then
+        interleaved = true
+        -- Another instance loaded a different include list for "default"
+        -- and completes both its writes before this writer saves metadata.
+        State.clear_active()
+        State.add_paths("lib")
+        other_dir = lsp.write_filtered_compile_commands()
+        State.clear_active()
+        State.add_paths("src")
+      end
+      return ok, err
+    end
+    local ok, dir = pcall(lsp.write_filtered_compile_commands)
+    Util.atomic_write = original_write
+
+    assert.is_true(ok, dir)
+    assert.is_true(interleaved)
+    assert.is_not.equal(other_dir, dir)
+    assert.equals(p.root .. "/src/a.c", read_json(dir .. "/compile_commands.json")[1].file)
+    assert.equals(p.root .. "/lib/b.c", read_json(other_dir .. "/compile_commands.json")[1].file)
+    local _, cached = lsp.write_filtered_compile_commands()
+    assert.is_truthy(cached:find("(cached)", 1, true))
+  end)
+
+  it("does not let an older source generation overwrite a newer worker result", function()
+    local Util = require("scoper.util")
+    local original_write, interleaved, newer_dir = Util.atomic_write, false, nil
+    Util.atomic_write = function(path, lines)
+      if not interleaved and path:match("/compile_commands%.json$") then
+        interleaved = true
+        p.write_cc({ p.entry("src/new.c") })
+        newer_dir = lsp.write_filtered_compile_commands()
+      end
+      return original_write(path, lines)
+    end
+    local ok, dir = pcall(lsp.write_filtered_compile_commands)
+    Util.atomic_write = original_write
+
+    assert.is_true(ok, dir)
+    assert.is_true(interleaved)
+    assert.equals(2, #read_json(newer_dir .. "/compile_commands.json"))
+    assert.equals(newer_dir, dir)
+    local _, cached = lsp.write_filtered_compile_commands()
+    assert.is_truthy(cached:find("(cached)", 1, true))
+  end)
+
+  it("retries a source changed after worker completion before delivering the result", function()
+    local original, calls, delivered, result = vim.system, 0, 0, nil
+    vim.system = function(cmd, _, callback)
+      calls = calls + 1
+      local job = read_json(cmd[#cmd - 1])
+      local output = require("scoper.cdb").run(job)
+      if calls == 1 then p.write_cc({ p.entry("src/new.c") }) end
+      vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
+      callback({ code = 0 })
+    end
+    local ok, err = pcall(lsp._filter_async, function(dir)
+      delivered, result = delivered + 1, dir
+    end)
+    vim.wait(3000, function()
+      return delivered == 1
+    end)
+    vim.system = original
+
+    assert.is_true(ok, err)
+    assert.equals(1, delivered)
+    assert.equals(2, calls)
+    assert.equals(2, #read_json(result .. "/compile_commands.json"))
+  end)
+
+  it("rejects incomplete worker replies and outputs removed before delivery", function()
+    local original = vim.system
+    local ok, err = pcall(function()
+      for _, incomplete in ipairs({ true, false }) do
+        vim.system = function(cmd, _, callback)
+          local reply = {}
+          if not incomplete then
+            reply = require("scoper.cdb").run(read_json(cmd[#cmd - 1]))
+            assert(vim.uv.fs_unlink(reply.dir .. "/compile_commands.json"))
+          end
+          vim.fn.writefile({ vim.json.encode(reply) }, cmd[#cmd])
+          callback({ code = 0 })
+        end
+        local received
+        lsp._filter_async(function(dir, info)
+          received = { dir = dir, info = info }
+        end, { no_sync = true })
+        assert.is_true(vim.wait(1000, function()
+          return received ~= nil
+        end))
+        assert.is_nil(received.dir)
+        assert.matches("background preparation failed", received.info)
+      end
+    end)
+    vim.system = original
+    assert.is_true(ok, err)
+  end)
+
+  it("bounds retries when a source keeps changing during background delivery", function()
+    local original, calls, delivered, result = vim.system, 0, 0, nil
+    vim.system = function(cmd, _, callback)
+      calls = calls + 1
+      local job = read_json(cmd[#cmd - 1])
+      local output = require("scoper.cdb").run(job)
+      p.write_cc({ p.entry("src/new" .. calls .. ".c") })
+      vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
+      callback({ code = 0 })
+    end
+    local ok, err = pcall(lsp._filter_async, function(dir, info)
+      delivered, result = delivered + 1, { dir = dir, info = info }
+    end)
+    vim.wait(3000, function()
+      return delivered == 1
+    end)
+    vim.system = original
+
+    assert.is_true(ok, err)
+    assert.equals(1, delivered)
+    assert.equals(2, calls)
+    assert.is_nil(result.dir)
+    assert.matches("kept changing", result.info)
+  end)
+
+  it("reports a change when the database changes what's in scope", function()
+    lsp.write_filtered_compile_commands()
+    p.write_cc({ p.entry("src/c.c") })
+    local _, info, changed = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("2/3 entries kept", 1, true))
+    assert.is_true(changed)
+  end)
+
+  it("hands out the previous result on request while the database is newer", function()
+    local dir = lsp.write_filtered_compile_commands()
+    p.write_cc({ p.entry("src/c.c") })
+    local dir2, info, changed, stale = lsp.write_filtered_compile_commands({ stale_ok = true })
+    assert.equals(dir, dir2)
+    assert.is_true(stale)
+    assert.is_false(changed)
+    assert.is_truthy(info:find("refresh pending", 1, true))
+    assert.equals(1, #read_json(dir .. "/compile_commands.json"))
+  end)
+
+  it("doesn't let an exclude match the folders the project lives in", function()
+    teardown_project(p)
+    p = setup_project("build/proj")
+    State.set_enabled(true)
+    State.add_paths({ "src", "lib" })
+    State.add_excludes("**/build/**")
+    p.write_cc({ p.entry("build/gen.c") })
+    local _, info = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info:find("2/3 entries kept", 1, true))
+  end)
+
+  -- Runs _filter_async to completion; returns its four values. `started`
+  -- runs right after the call, before the result can have arrived.
+  local function filter_async(started)
+    local got
+    lsp._filter_async(function(...)
+      got = { n = select("#", ...), ... }
+    end)
+    if started then started(got) end
+    vim.wait(10000, function()
+      return got ~= nil
+    end, 10)
+    assert.is_table(got, "background filter never finished")
+    return unpack(got, 1, got.n)
+  end
+
+  it("filters in a background process without blocking the caller", function()
+    local dir, info, changed = filter_async(function(got)
+      assert.is_nil(got)
+    end)
+    assert.is_truthy(info:find("1/2 entries kept", 1, true))
+    assert.is_true(changed)
+    assert.equals(1, #read_json(dir .. "/compile_commands.json"))
+    assert.are.same(
+      {},
+      vim.fn.glob(vim.fs.dirname(vim.fs.dirname(dir)) .. "/.scoper-job-*", true, true)
+    )
+    local _, info2, changed2 = lsp.write_filtered_compile_commands()
+    assert.is_truthy(info2:find("(cached)", 1, true))
+    assert.is_false(changed2)
+  end)
+
+  it("skips synchronous fallback if the failed worker belongs to an old scope", function()
+    local cdb = require("scoper.cdb")
+    local original_run, original_cmd = cdb.run, lsp._worker_cmd
+    local runs = 0
+    cdb.run = function(...)
+      runs = runs + 1
+      return original_run(...)
+    end
+    lsp._worker_cmd = function()
+      return { vim.v.progpath, "--clean", "--headless", "+cquit 1" }
+    end
+    local ok, dir, _, _, _, obsolete = pcall(filter_async, function()
+      State.add_paths({ "lib" })
+    end)
+    cdb.run, lsp._worker_cmd = original_run, original_cmd
+    assert.is_true(ok, tostring(dir))
+    assert.is_true(obsolete)
+    assert.equals(0, runs)
+  end)
+
+  it("answers a cache hit right away", function()
+    lsp.write_filtered_compile_commands()
+    local info
+    lsp._filter_async(function(_, i)
+      info = i
+    end)
+    assert.is_truthy(info:find("(cached)", 1, true))
+  end)
+
+  it("filters in this Neovim when the background process can't start", function()
+    local orig_cmd, orig_notify = lsp._worker_cmd, vim.notify
+    lsp._worker_cmd = function()
+      return { "scoper-no-such-program" }
+    end
+    vim.notify = function() end
+    local ok, dir, info, changed = pcall(filter_async)
+    lsp._worker_cmd, vim.notify = orig_cmd, orig_notify
+    assert.is_true(ok, dir)
+    assert.is_truthy(info:find("1/2 entries kept", 1, true))
+    assert.is_true(changed)
+    assert.equals(1, #read_json(dir .. "/compile_commands.json"))
+  end)
+end)
+
+describe("scoper.cdb.invalid", function()
+  local Cdb = require("scoper.cdb")
+
+  it("accepts a compilation database and names what is wrong with anything else", function()
+    assert.is_nil(Cdb.invalid({}))
+    assert.is_nil(Cdb.invalid({ { file = "a.c", directory = "/d", command = "cc a.c" } }))
+    assert.is_nil(Cdb.invalid({ { file = "a.c", directory = "/d", arguments = { "cc", "a.c" } } }))
+    assert.is_truthy(Cdb.invalid({ oops = 1 }))
+    assert.is_truthy(Cdb.invalid({ "wrong" }))
+    assert.is_truthy(Cdb.invalid({ { file = "a.c", command = "cc" } }))
+    assert.is_truthy(Cdb.invalid({ { file = "a.c", directory = "/d" } }))
+    assert.is_truthy(Cdb.invalid({ { file = "a.c", directory = "/d", arguments = { "cc", 1 } } }))
+  end)
+end)
+
+describe("scoper.lsp.clangd_cmd", function()
+  local p, orig_extra
+
+  before_each(function()
+    p = setup_project()
+    orig_extra = lsp._extra_args
+  end)
+
+  after_each(function()
+    lsp._extra_args = orig_extra
+    teardown_project(p)
+  end)
+
+  it("points clangd at the project's own database while scoping is off", function()
+    local cmd, info = lsp.clangd_cmd()
+    assert.equals(flag(p.root .. "/build"), cmd[2])
+    assert.is_truthy(info:find("disabled", 1, true))
+  end)
+
+  it("leaves clangd to its own discovery without a database", function()
+    vim.fn.delete(p.cc)
+    local cmd, info = lsp.clangd_cmd()
+    for _, arg in ipairs(cmd) do
+      assert.is_nil(arg:find("--compile-commands-dir", 1, true))
+    end
+    assert.is_truthy(info:find("built-in discovery", 1, true))
+  end)
+
+  it("rejects a driver path that clangd would split into two trust patterns", function()
+    local config = require("scoper").config.lsp
+    local previous = config.query_drivers
+    config.query_drivers = { "/tools/build,debug/compiler" }
+    local ok, err = pcall(lsp.clangd_cmd)
+    config.query_drivers = previous
+    assert.is_false(ok)
+    assert.matches("without commas", err)
+  end)
+
+  it("keeps extra args for later reloads until new ones are passed", function()
+    local args = { "--query-driver=/usr/bin/gcc" }
+    lsp.clangd_cmd(args)
+    args[1] = "--log=error"
+    assert.has_error(function()
+      lsp.clangd_cmd({ 42 })
+    end)
+    assert.is_true(vim.tbl_contains(lsp.clangd_cmd(), "--query-driver=/usr/bin/gcc"))
+    lsp.clangd_cmd({})
+    assert.is_false(vim.tbl_contains(lsp.clangd_cmd(), "--query-driver=/usr/bin/gcc"))
+  end)
+end)
+
+describe("scoper.lsp clangd config", function()
+  local p, orig_executable, orig_start, started
+
+  before_each(function()
+    p = setup_project()
+    orig_executable, orig_start = vim.fn.executable, vim.lsp.rpc.start
+    vim.fn.executable = function()
+      return 1
+    end
+    started = {}
+    vim.lsp.rpc.start = function(cmd, _, opts)
+      table.insert(started, { cmd = cmd, opts = opts })
+      return {}
+    end
+  end)
+
+  after_each(function()
+    vim.fn.executable, vim.lsp.rpc.start = orig_executable, orig_start
+    pcall(vim.api.nvim_del_augroup_by_name, "scoper_clangd_cmd")
+    teardown_project(p)
+  end)
+
+  -- What the configured cmd starts for a client rooted at `root_dir`.
+  local function spawn(root_dir)
+    local cmd = vim.lsp.config.clangd.cmd
+    assert.is_function(cmd)
+    cmd({}, { root_dir = root_dir, cmd_cwd = root_dir })
+    return started[#started]
+  end
+
+  it("gives this project's clangd the scoped cmd and other projects the plain one", function()
+    local scoped = { "clangd", "--compile-commands-dir=/cache/x" }
+    lsp._apply(scoped)
+    local mine = spawn(p.root .. "/src")
+    assert.are.same(scoped, mine.cmd)
+    assert.equals(p.root .. "/src", mine.opts.cwd)
+    assert.are.same(scoped, spawn(nil).cmd)
+    local other = spawn(Path.is_windows and "z:/elsewhere" or "/elsewhere").cmd
+    assert.equals("clangd", other[1])
+    assert.is_false(vim.tbl_contains(other, "--compile-commands-dir=/cache/x"))
+  end)
+
+  it("uses the newest cmd for a clangd started later", function()
+    lsp._apply({ "clangd", "--one" })
+    local cmd = vim.lsp.config.clangd.cmd
+    lsp._apply({ "clangd", "--two" })
+    cmd({}, { root_dir = p.root })
+    assert.are.same({ "clangd", "--two" }, started[#started].cmd)
+  end)
+
+  it("installs a plain list when clangd isn't installed", function()
+    vim.fn.executable = function()
+      return 0
+    end
+    lsp._apply({ "clangd", "--x" })
+    assert.are.same({ "clangd", "--x" }, vim.lsp.config.clangd.cmd)
+  end)
+
+  it("installs the per-project cmd in the first C buffer after clangd turns up", function()
+    local found = 0
+    vim.fn.executable = function()
+      return found
+    end
+    lsp._apply({ "clangd", "--x" })
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[buf].filetype = "c"
+    assert.are.same({ "clangd", "--x" }, vim.lsp.config.clangd.cmd)
+    found = 1
+    vim.bo[buf].filetype = "cpp"
+    assert.are.same({ "clangd", "--x" }, spawn(p.root).cmd)
+    assert.are.same({}, vim.api.nvim_get_autocmds({ group = "scoper_clangd_cmd" }))
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+end)
+
+describe("scoper.lsp restart", function()
+  local p, saved, alive, clients, notes, reattached
+  local next_id = 100
+
+  local function fake_client(root, bufs)
+    next_id = next_id + 1
+    local c = { id = next_id, name = "clangd", root_dir = root, attached_buffers = bufs or {} }
+    function c.is_stopped()
+      return c.stopped_with ~= nil
+    end
+    function c:stop(timeout)
+      self.stopped_with = timeout
+      self.stop_calls = (self.stop_calls or 0) + 1
+    end
+    alive[c.id] = c
+    table.insert(clients, c)
+    return c
+  end
+
+  local function exit(c)
+    alive[c.id] = nil
+  end
+
+  local function settle()
+    vim.wait(1000, function()
+      return not lsp._reloading
+    end, 5)
+  end
+
+  before_each(function()
+    p = setup_project()
+    saved = {
+      get_clients = vim.lsp.get_clients,
+      get_client_by_id = vim.lsp.get_client_by_id,
+      notify = vim.notify,
+      reattach = lsp._reattach,
+      timing = lsp._timing,
+      config = vim.deepcopy(require("scoper").config.lsp),
+    }
+    alive, clients, notes, reattached = {}, {}, {}, nil
+    vim.lsp.get_clients = function(filter)
+      return vim.tbl_filter(function(c)
+        return alive[c.id] ~= nil
+          and (filter == nil or filter.bufnr == nil or c.attached_buffers[filter.bufnr] ~= nil)
+      end, clients)
+    end
+    vim.lsp.get_client_by_id = function(id)
+      return alive[id]
+    end
+    vim.notify = function(msg, level)
+      table.insert(notes, { msg = msg, level = level })
+    end
+    lsp._reattach = function(bufs)
+      reattached = bufs
+    end
+    require("scoper").config.lsp.shutdown_timeout_ms = nil
+    require("scoper").config.lsp.exit_timeout_ms = nil
+    lsp._timing = { poll = 5, grace = 40, kill = 40 }
+    lsp._reloading, lsp._pending, lsp._applied_cmd = false, false, nil
+  end)
+
+  after_each(function()
+    vim.lsp.get_clients, vim.lsp.get_client_by_id = saved.get_clients, saved.get_client_by_id
+    vim.notify, lsp._reattach, lsp._timing = saved.notify, saved.reattach, saved.timing
+    require("scoper").config.lsp = saved.config
+    teardown_project(p)
+  end)
+
+  it("restarts only this project's clangd, and re-attaches once it has exited", function()
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, p.root .. "/src/a.c")
+    vim.bo[buf].filetype = "c"
+    local mine = fake_client(p.root, { [buf] = "c" })
+    local theirs = fake_client(Path.is_windows and "z:/other" or "/other")
+
+    lsp.reload_clangd()
+    assert.equals(lsp._timing.grace, mine.stopped_with)
+    assert.is_nil(theirs.stopped_with)
+    exit(mine)
+    settle()
+
+    assert.are.same({ buf }, reattached)
+    assert.is_truthy(notes[#notes].msg:find("restarted 1 clangd client", 1, true))
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("neither waits for nor stops a clangd started during the restart", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    local fresh = fake_client(p.root)
+    exit(mine)
+    settle()
+    assert.is_nil(fresh.stopped_with)
+    assert.is_truthy(notes[#notes].msg:find("restarted 1 clangd client", 1, true))
+  end)
+
+  it("skips the re-attach while a stopped clangd is still alive", function()
+    fake_client(p.root)
+    lsp.reload_clangd()
+    settle()
+    assert.is_false(lsp._reloading)
+    assert.is_nil(reattached)
+    assert.equals(vim.log.levels.WARN, notes[#notes].level)
+  end)
+
+  it("recovers a delayed exit beyond the old budget without duplicate stops", function()
+    local cfg = require("scoper").config.lsp
+    cfg.shutdown_timeout_ms, cfg.exit_timeout_ms = 10, 200
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    assert.equals(10, mine.stopped_with)
+    local pipeline = require("scoper.pipeline")
+    local resolve, calls = pipeline.resolve, 0
+    pipeline.resolve = function(...)
+      calls = calls + 1
+      return resolve(...)
+    end
+    vim.wait(100, function()
+      return false
+    end, 5)
+    pipeline.resolve = resolve
+    assert.equals(0, calls)
+    assert.is_true(lsp._reloading)
+    assert.is_nil(reattached)
+    assert.equals(0, #notes)
+    exit(mine)
+    settle()
+    assert.is_table(reattached)
+    assert.equals(1, mine.stop_calls)
+    assert.equals(1, #notes)
+  end)
+
+  it("waits for already-stopping clients on automatic and manual retries", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    settle() -- First bounded attempt expires with the client still registered.
+    assert.is_nil(reattached)
+    lsp.reload_clangd({ auto = true }) -- Same command must not take the no-op path.
+    assert.is_true(lsp._reloading)
+    settle()
+    assert.is_nil(reattached)
+    lsp.reload_clangd()
+    assert.is_true(lsp._reloading)
+    assert.equals(1, mine.stop_calls)
+    exit(mine)
+    settle()
+    assert.is_table(reattached)
+  end)
+
+  it("retries automatically when the previous shutdown request failed", function()
+    local mine = fake_client(p.root)
+    local stop = mine.stop
+    mine.stop = function()
+      error("shutdown failed")
+    end
+    lsp.reload_clangd()
+    assert.equals(vim.log.levels.ERROR, notes[#notes].level)
+    mine.stop = stop
+    lsp.reload_clangd({ auto = true })
+    exit(mine)
+    settle()
+    assert.equals(1, mine.stop_calls)
+    assert.is_table(reattached)
+  end)
+
+  it("rejects invalid restart budgets before stopping a client", function()
+    local mine = fake_client(p.root)
+    require("scoper").config.lsp.shutdown_timeout_ms = -1
+    lsp.reload_clangd()
+    assert.is_false(lsp._reloading)
+    assert.is_nil(mine.stopped_with)
+    assert.equals(vim.log.levels.ERROR, notes[#notes].level)
+  end)
+
+  it("restores service after a scope change and exit during automatic recovery", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd({ auto = true })
+    State.add_paths("src")
+    exit(mine)
+    assert.is_true(vim.wait(1000, function()
+      return reattached ~= nil
+    end, 5))
+    assert.is_false(lsp._reloading)
+  end)
+
+  it("does not restore the old project's buffers after a project change", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd({ auto = true })
+    vim.fn.chdir(p.root .. "/lib")
+    State.load()
+    exit(mine)
+    settle()
+    -- Allow the queued reload to finish before restoring test globals.
+    vim.wait(100, function()
+      return false
+    end, 5)
+    assert.is_false(lsp._reloading)
+    assert.is_nil(reattached)
+  end)
+
+  it("ends the restart and clears the guard when a poll fails", function()
+    fake_client(p.root)
+    lsp.reload_clangd()
+    vim.lsp.get_client_by_id = function()
+      error("boom")
+    end
+    settle()
+    assert.is_false(lsp._reloading)
+    assert.equals(vim.log.levels.ERROR, notes[#notes].level)
+  end)
+
+  it("stays quiet on an automatic reload with no clangd running", function()
+    lsp.reload_clangd({ auto = true })
+    assert.is_false(lsp._reloading)
+    assert.are.same({}, notes)
+    assert.is_nil(reattached)
+  end)
+
+  it("reports a forced reload with no clangd running, and starts it", function()
+    lsp.reload_clangd()
+    assert.is_false(lsp._reloading)
+    assert.equals(1, #notes)
+    assert.is_table(reattached)
+  end)
+
+  it("skips an automatic restart that would change nothing", function()
+    local first = fake_client(p.root)
+    lsp.reload_clangd()
+    exit(first)
+    settle()
+    local second = fake_client(p.root)
+    lsp.reload_clangd({ auto = true })
+    assert.is_nil(second.stopped_with)
+    assert.is_false(lsp._reloading)
+  end)
+
+  it("restarts automatically when the filtered database changed", function()
+    local first = fake_client(p.root)
+    lsp.reload_clangd()
+    exit(first)
+    settle()
+    State.set_enabled(true)
+    State.add_paths("src")
+    local second = fake_client(p.root)
+    lsp.reload_clangd({ auto = true })
+    -- The filter runs in the background, behind the reload guard.
+    assert.is_nil(second.stopped_with)
+    assert.is_true(lsp._reloading)
+    vim.wait(10000, function()
+      return second.stopped_with ~= nil
+    end, 10)
+    assert.equals(lsp._timing.grace, second.stopped_with)
+    exit(second)
+    settle()
+  end)
+
+  it("replays one reload requested mid-restart, forced if any request was", function()
+    lsp._reloading = true
+    lsp.reload_clangd({ auto = true })
+    lsp.reload_clangd()
+    lsp.reload_clangd({ auto = true })
+    lsp._finish_reload()
+    vim.wait(200, function()
+      return #notes > 0
+    end, 5)
+    assert.equals(1, #notes) -- a forced reload reports, an automatic one wouldn't
+  end)
+
+  it("starts from the previous filter result and refreshes it after startup", function()
+    State.set_enabled(true)
+    State.add_paths("src")
+    local dir = lsp.write_filtered_compile_commands()
+    p.write_cc({ p.entry("src/c.c") })
+    local orig_reload, requested = lsp.reload_clangd, nil
+    lsp.reload_clangd = function(opts)
+      requested = opts
+    end
+    lsp.apply_initial()
+    assert.equals(flag(dir), lsp._cmd[2])
+    vim.wait(200, function()
+      return requested ~= nil
+    end, 5)
+    lsp.reload_clangd = orig_reload
+    assert.are.same({ auto = true }, requested)
+  end)
+
+  it("starts on the unfiltered database when there is no filter result yet", function()
+    State.set_enabled(true)
+    State.add_paths("src")
+    local orig_reload, requested = lsp.reload_clangd, nil
+    lsp.reload_clangd = function(opts)
+      requested = opts
+    end
+    lsp.apply_initial()
+    assert.equals(flag(p.root .. "/build"), lsp._cmd[2])
+    vim.wait(200, function()
+      return requested ~= nil
+    end, 5)
+    lsp.reload_clangd = orig_reload
+    assert.are.same({ auto = true }, requested)
+  end)
+end)
