@@ -1,6 +1,7 @@
 -- Declarative project settings. Only explicitly allowed data reaches setup;
 -- executable paths, compiler trust and Lua callbacks remain local settings.
 local Path = require("scoper.path")
+local Scope = require("scoper.scope")
 local M = {}
 local LIMIT = 1024 * 1024
 
@@ -10,12 +11,12 @@ local function text(value)
     "expected nonempty string"
   )
 end
-local function list(value, pattern)
+local function list(value, validate)
   assert(type(value) == "table" and vim.islist(value), "expected an array")
   assert(#value <= 4096, "too many list entries")
   for _, item in ipairs(value) do
     text(item)
-    if pattern then assert(Path.valid_glob(item), "invalid glob: " .. item) end
+    if validate then assert(validate(item), "invalid glob: " .. item) end
   end
 end
 local function enum(value, choices)
@@ -49,7 +50,7 @@ function M.validate(doc, json_shapes)
     "settings",
     { default_excludes = true, picker = true, compilation_database = true, lsp = true }
   )
-  if settings.default_excludes ~= nil then list(settings.default_excludes, true) end
+  if settings.default_excludes ~= nil then list(settings.default_excludes, Path.valid_glob) end
   if settings.picker ~= nil then enum(settings.picker, { "auto", "fzf", "telescope" }) end
   if settings.compilation_database ~= nil then
     local db = settings.compilation_database
@@ -92,13 +93,14 @@ function M.validate(doc, json_shapes)
   if doc.scopes ~= nil then
     assert(type(doc.scopes) == "table" and next(doc.scopes), "scopes must be a nonempty object")
     for name, scope in pairs(doc.scopes) do
-      assert(
-        type(name) == "string" and name:match("^[%w_%-%.]+$") and name ~= "." and name ~= "..",
-        "invalid scope name"
-      )
+      assert(Scope.valid_name(name), "invalid scope name")
       object(scope, "scope " .. name, { include = true, exclude = true })
-      if scope.include ~= nil then list(scope.include, true) end
-      if scope.exclude ~= nil then list(scope.exclude, true) end
+      if scope.include ~= nil then
+        list(scope.include, function(path)
+          return not Path.is_glob(path) or Path.valid_glob(Path.normalize(path))
+        end)
+      end
+      if scope.exclude ~= nil then list(scope.exclude, Path.valid_glob) end
     end
   end
   if doc.active ~= nil then
@@ -140,7 +142,7 @@ function M.read(root)
     -- A bounded read also covers a file growing after the size check.
     local fd = assert(vim.uv.fs_open(path, "r", 0))
     local opened = vim.uv.fs_fstat(fd)
-    local contents, read_err = vim.uv.fs_read(fd, LIMIT + 1, 0)
+    local contents, read_err = vim.uv.fs_read(fd, stat.size, 0)
     local after = vim.uv.fs_fstat(fd)
     vim.uv.fs_close(fd)
     assert(contents, read_err)
@@ -152,32 +154,18 @@ function M.read(root)
     )
     assert(#contents <= LIMIT, ".scoper.json exceeds 1 MiB")
     assert(#contents == opened.size, "incomplete project config read")
+    -- The JSON decoder accepts a complete prefix before a raw NUL.
+    assert(not contents:find("\0", 1, true), "raw NUL in project config")
     return M.validate(vim.json.decode(contents), true)
   end)
   if not ok then return nil, tostring(doc) end
   return doc
 end
 
--- Pretty JSON without an external formatter; strings are encoded by Neovim.
-local function pretty(value, depth)
-  if type(value) ~= "table" then return vim.json.encode(value) end
-  local array, rows = vim.islist(value), {}
-  local keys = array and vim.fn.range(1, #value) or vim.tbl_keys(value)
-  if not array then table.sort(keys) end
-  for _, key in ipairs(keys) do
-    rows[#rows + 1] = string.rep("  ", depth + 1)
-      .. (array and "" or vim.json.encode(key) .. ": ")
-      .. pretty(value[key], depth + 1)
-  end
-  local left, right = array and "[" or "{", array and "]" or "}"
-  if #rows == 0 then return left .. right end
-  return left .. "\n" .. table.concat(rows, ",\n") .. "\n" .. string.rep("  ", depth) .. right
-end
-
 function M.export(root, doc, overwrite)
   local ok, err = pcall(M.validate, doc, true)
   if not ok then return false, tostring(err) end
-  local encoded = pretty(doc, 0) .. "\n"
+  local encoded = vim.json.encode(doc, { indent = "  ", sort_keys = true }) .. "\n"
   if #encoded > LIMIT then return false, "export exceeds 1 MiB" end
   local path = M.path(root)
   local stat, stat_err, code = vim.uv.fs_lstat(path)

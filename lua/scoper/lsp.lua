@@ -164,6 +164,11 @@ end
 
 local C_FAMILY = { c = true, cpp = true, objc = true, objcpp = true, cuda = true }
 
+local function automatic_enabled(mode)
+  local lsp = require("scoper").config.lsp or {}
+  return mode ~= "disabled" and mode ~= "native" and (lsp.mode ~= nil or lsp.clangd == true)
+end
+
 -- Install `cmd` as this project's clangd command. vim.lsp.enable() quietly
 -- skips a list cmd whose program isn't installed but warns about a failing
 -- function on every C buffer, so install the function only once the executable
@@ -177,6 +182,7 @@ local C_FAMILY = { c = true, cpp = true, objc = true, objcpp = true, cuda = true
 function M._apply(cmd)
   M._cmd = cmd
   if not M._ownership then M._ownership = { cmd = (vim.lsp.config.clangd or {}).cmd } end
+  local group = vim.api.nvim_create_augroup("scoper_clangd_cmd", { clear = true })
   if vim.fn.executable(cmd[1]) == 1 then
     vim.lsp.config("clangd", { cmd = spawn })
     M._owned_cmd = spawn
@@ -184,7 +190,6 @@ function M._apply(cmd)
   end
   vim.lsp.config("clangd", { cmd = cmd })
   M._owned_cmd = cmd
-  local group = vim.api.nvim_create_augroup("scoper_clangd_cmd", { clear = true })
   vim.api.nvim_create_autocmd("FileType", {
     group = group,
     pattern = vim.tbl_keys(C_FAMILY),
@@ -212,7 +217,7 @@ local function our_clients(include_stopping)
 end
 
 -- C-family buffers to start clangd in again: the ones the stopped clients
--- had (`stopped_bufs` is a set), plus this project's buffers that have no
+-- still have under the same name, plus this project's buffers that have no
 -- clangd.
 local function reattach_targets(stopped_bufs)
   local root = State.root()
@@ -222,9 +227,9 @@ local function reattach_targets(stopped_bufs)
       vim.api.nvim_buf_is_loaded(buf)
       and C_FAMILY[vim.bo[buf].filetype]
       and #vim.lsp.get_clients({ name = "clangd", bufnr = buf }) == 0
-      and (stopped_bufs[buf] or Path.is_under(vim.api.nvim_buf_get_name(buf), root))
     then
-      table.insert(out, buf)
+      local name = vim.api.nvim_buf_get_name(buf)
+      if stopped_bufs[buf] == name or Path.is_under(name, root) then table.insert(out, buf) end
     end
   end
   return out
@@ -247,7 +252,7 @@ function M._reattach(bufs)
   local targets = {}
   for _, buf in ipairs(bufs or vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and C_FAMILY[vim.bo[buf].filetype] then
-      table.insert(targets, buf)
+      table.insert(targets, { buf = buf, name = vim.api.nvim_buf_get_name(buf) })
     end
   end
   if #targets == 0 then return end
@@ -258,12 +263,20 @@ function M._reattach(bufs)
     )
     return
   end
-  for _, buf in ipairs(targets) do
-    vim.api.nvim_exec_autocmds("FileType", {
-      group = "nvim.lsp.enable",
-      buffer = buf,
-      modeline = false,
-    })
+  for _, target in ipairs(targets) do
+    -- An earlier FileType callback can delete, rename or repurpose a later buffer.
+    local buf = target.buf
+    if
+      vim.api.nvim_buf_is_loaded(buf)
+      and vim.api.nvim_buf_get_name(buf) == target.name
+      and C_FAMILY[vim.bo[buf].filetype]
+    then
+      vim.api.nvim_exec_autocmds("FileType", {
+        group = "nvim.lsp.enable",
+        buffer = buf,
+        modeline = false,
+      })
+    end
   end
 end
 
@@ -290,13 +303,17 @@ local function stale_reload(opts)
 end
 
 local function queue_reload(opts)
-  -- A forced request must not be downgraded by a later automatic one.
-  local auto = opts.auto and (not M._pending or M._pending.auto)
+  -- Only coalesce requests for the same project. A forced reload in one
+  -- project must not turn a later automatic request elsewhere into a restart.
+  local root = Path.key(State.root())
+  local pending = M._pending and M._pending._root == root and M._pending
+  local auto = opts.auto and (not pending or pending.auto)
   M._pending = {
+    _root = root,
     auto = auto,
     _managed_generation = opts._managed_generation,
     _generation = auto and opts._generation or nil,
-    _resume_root = opts._resume_root or (M._pending and M._pending._resume_root),
+    _resume = opts._resume or (pending and pending._resume),
   }
 end
 
@@ -305,7 +322,7 @@ function M.reload_clangd(opts)
   opts = vim.tbl_extend("force", {}, opts or {})
   opts._managed_generation = opts._managed_generation or managed_generation
   if opts.auto then opts._generation = opts._generation or (M._auto_generation or 0) end
-  if stale_reload(opts) then return end
+  if stale_reload(opts) or (opts._root and opts._root ~= Path.key(State.root())) then return end
   -- Re-entrancy guard + pending flag. The reload below is ASYNCHRONOUS
   -- (a libuv timer polls for the old clients to exit instead of
   -- blocking), so a ScoperChanged debounce can absolutely fire while a
@@ -383,15 +400,20 @@ end
 -- old one: it is dropped and the reload replayed for the new project.
 function M._start_reload(done, opts)
   local root = Path.key(State.root())
-  local context = Pipeline.context_key()
-  M._filter_async(function(dir, info, changed, _, obsolete)
+  local context, selection = Pipeline.context_key()
+  M._filter_async(function(dir, info, changed, _, obsolete, resolved, current)
     local ok, err = pcall(function()
-      if stale_reload(opts) then return done() end
-      if Path.key(State.root()) ~= root or obsolete or Pipeline.context_key() ~= context then
+      -- No client has been stopped yet. Leaving the project cancels this
+      -- request; done() still services an independent reload queued there.
+      if stale_reload(opts) or Path.key(State.root()) ~= root then return done() end
+      if not obsolete and not current then
+        current, resolved = Pipeline.context_key()
+      end
+      if obsolete or current ~= context then
         queue_reload(opts)
         return done()
       end
-      restart(done, opts, cmd_from(dir, info, changed))
+      restart(done, opts, current, cmd_from(dir, info, changed, nil, resolved))
     end)
     if not ok then
       -- A failed apply or stop may have left clients on the old command.
@@ -400,25 +422,26 @@ function M._start_reload(done, opts)
       done()
       vim.notify("Scoper LSP: reload failed: " .. tostring(err), vim.log.levels.ERROR)
     end
-  end)
+  end, { selection = selection })
 end
 
 -- `cmd` is guaranteed non-nil; `info` describes whether we filtered (and
 -- by how much) or whether we restored the baseline cmd.
-function restart(done, opts, cmd, info, changed)
-  local context = Pipeline.context_key()
+function restart(done, opts, context, cmd, info, changed)
   local key = table.concat(cmd, "\0")
+  local root = Path.key(State.root())
+  local resume = opts._resume and opts._resume.root == root and opts._resume.buffers
   local clients = our_clients(true)
   local stopping = false
   for _, client in ipairs(clients) do
     stopping = stopping or client:is_stopped()
   end
   if opts.auto and not stopping and not changed and key == M._applied_cmd and #clients > 0 then
+    if resume then M._reattach(reattach_targets(resume)) end
     done()
     return
   end
   local t = restart_timing()
-  local root = Path.key(State.root())
   M._applied_cmd = key
   M._apply(cmd)
 
@@ -426,8 +449,8 @@ function restart(done, opts, cmd, info, changed)
     -- Nothing to restart. An automatic reload stops here, quietly: with
     -- the integration on globally, most projects have no clangd at all.
     -- A same-project recovery is the exception: we stopped its previous client.
-    if not opts.auto or opts._resume_root == root then
-      M._reattach(reattach_targets({}))
+    if not opts.auto or resume then
+      M._reattach(reattach_targets(resume or {}))
       notify_result(info, 0)
     end
     done()
@@ -436,11 +459,11 @@ function restart(done, opts, cmd, info, changed)
 
   -- Only these ids are waited for: a clangd started meanwhile already has
   -- the new cmd and must be left running.
-  local ids, stopped_bufs = {}, {}
+  local ids, stopped_bufs = {}, vim.tbl_extend("force", {}, resume or {})
   for _, client in ipairs(clients) do
     table.insert(ids, client.id)
     for buf in pairs(client.attached_buffers or {}) do
-      stopped_bufs[buf] = true
+      if vim.api.nvim_buf_is_valid(buf) then stopped_bufs[buf] = vim.api.nvim_buf_get_name(buf) end
     end
     -- is_stopped() also means "stopping" on Neovim 0.12. A retry must
     -- still wait for that client, without restarting its shutdown timer.
@@ -450,7 +473,24 @@ function restart(done, opts, cmd, info, changed)
   -- Returns true once the restart is over (re-attached, or given up).
   local started = vim.uv.hrtime()
   local function tick()
-    if stale_reload(opts) then return true end
+    local same_root = Path.key(State.root()) == root
+    if stale_reload(opts) then
+      if
+        same_root
+        and opts._managed_generation == managed_generation
+        and vim.fn.exists("#scoper_lsp_auto#User") == 1
+      then
+        -- A new automatic configuration still needs to reattach the buffers
+        -- whose old client this reload stopped.
+        queue_reload({
+          auto = true,
+          _managed_generation = managed_generation,
+          _generation = M._auto_generation,
+          _resume = { root = root, buffers = stopped_bufs },
+        })
+      end
+      return true
+    end
     local waited = math.floor((vim.uv.hrtime() - started) / 1e6)
     local remaining = 0
     for _, id in ipairs(ids) do
@@ -458,13 +498,11 @@ function restart(done, opts, cmd, info, changed)
     end
     -- Database discovery may enumerate thousands of entries. While the old
     -- process is still registered, polling its ID needs no database lookup.
-    if remaining > 0 and waited < t.grace + t.kill and Path.key(State.root()) == root then
-      return false
-    end
+    if remaining > 0 and waited < t.grace + t.kill and same_root then return false end
     if Pipeline.context_key() ~= context then
       -- If the old process exits during a scope change, an automatic replay
       -- must still restore service, but never carry attachment into a new root.
-      opts._resume_root = root
+      opts._resume = { root = root, buffers = stopped_bufs }
       queue_reload(opts)
       return true
     end
@@ -506,6 +544,7 @@ function restart(done, opts, cmd, info, changed)
       timer:close()
       done()
       if not ok then
+        M._applied_cmd = nil
         vim.notify("Scoper LSP: clangd restart failed: " .. tostring(over), vim.log.levels.ERROR)
       end
     end)
@@ -648,17 +687,19 @@ local function install_prepare_gate()
   M._ownership.root_dir = provider
   local generation = M._auto_generation
   local function gate(buf, on_dir)
+    local name = vim.api.nvim_buf_get_name(buf)
+    local function current_buffer()
+      return vim.api.nvim_buf_is_loaded(buf) and vim.api.nvim_buf_get_name(buf) == name
+    end
     local function resolved(root)
-      if generation ~= M._auto_generation or not vim.api.nvim_buf_is_valid(buf) then return end
-      if not ours(root) or not Path.is_under(vim.api.nvim_buf_get_name(buf), State.root()) then
-        return on_dir(root)
-      end
+      if generation ~= M._auto_generation or not current_buffer() then return end
+      if not ours(root) or not Path.is_under(name, State.root()) then return on_dir(root) end
       local finished = false
       local timeout = (require("scoper").config.lsp or {}).prepare_timeout_ms or 5000
       local timer = vim.defer_fn(function()
         if finished then return end
         finished = true
-        if generation ~= M._auto_generation or not vim.api.nvim_buf_is_valid(buf) then return end
+        if generation ~= M._auto_generation or not current_buffer() then return end
         M._startup =
           { state = "timed_out", reason = "preparation timed out; run :ScoperLspReload to retry" }
         vim.notify("Scoper LSP: " .. M._startup.reason, vim.log.levels.WARN)
@@ -674,44 +715,42 @@ local function install_prepare_gate()
       local attempt
       attempt = function()
         if finished then return end
-        if generation ~= M._auto_generation or not vim.api.nvim_buf_is_valid(buf) then
-          return complete()
-        end
-        if not Path.is_under(vim.api.nvim_buf_get_name(buf), State.root()) then
+        if generation ~= M._auto_generation or not current_buffer() then return complete() end
+        if not Path.is_under(name, State.root()) then
           complete()
           return on_dir(root)
         end
-        local context = Pipeline.context_key()
+        local context, selection = Pipeline.context_key()
         M.prepare(function(dir, info, changed, _, obsolete)
           if finished then return end
-          if generation ~= M._auto_generation then return complete() end
-          local current_context, selection = Pipeline.context_key()
+          if generation ~= M._auto_generation or not current_buffer() then return complete() end
+          -- An earlier waiter may have changed scopes or selected a different build.
+          local current_context, resolved_selection = Pipeline.context_key()
           if obsolete or context ~= current_context then
             -- Retry the current selection without resetting the original
             -- timeout budget. Old work can never strand the waiting buffer.
             return vim.schedule(attempt)
           end
           complete()
-          if not vim.api.nvim_buf_is_valid(buf) then return end
           local snapshot = State.snapshot()
           local restricted = Pipeline.mode() == "filtered"
             and snapshot.enabled
             and snapshot.definition
             and (#snapshot.definition.include > 0 or #snapshot.definition.exclude > 0)
           local selected_ready = not restricted
-            and selection.path
-            and vim.fs.basename(selection.path) == "compile_commands.json"
+            and resolved_selection.path
+            and vim.fs.basename(resolved_selection.path) == "compile_commands.json"
           if not dir and not selected_ready then
             M._startup = { state = "unavailable", reason = info }
             vim.notify("Scoper LSP: database startup unavailable: " .. info, vim.log.levels.WARN)
             return
           end
-          local cmd = cmd_from(dir, info, changed, false, selection)
+          local cmd = cmd_from(dir, info, changed, false, resolved_selection)
           M._apply(cmd)
           if #our_clients() == 0 then M._applied_cmd = table.concat(cmd, "\0") end
           M._startup = { state = "ready" }
           on_dir(root)
-        end)
+        end, context, selection)
       end
       attempt()
     end
@@ -756,8 +795,10 @@ function M.configure()
 end
 
 -- Multiple C-family buffers opening together share one captured preparation.
-function M.prepare(callback)
-  local context = Pipeline.context_key()
+function M.prepare(callback, context, selection)
+  if not context then
+    context, selection = Pipeline.context_key()
+  end
   if M._preparing and M._preparing.context == context then
     M._preparing.callbacks[#M._preparing.callbacks + 1] = callback
     return
@@ -775,7 +816,7 @@ function M.prepare(callback)
         )
       end
     end
-  end, { no_sync = true })
+  end, { no_sync = true, selection = selection })
 end
 
 function M.dispose()
@@ -814,12 +855,7 @@ end
 function M.status()
   local result = Pipeline.status()
   result.startup = vim.deepcopy(M._startup or { state = "fallback" })
-  result.automatic = result.mode ~= "disabled"
-    and result.mode ~= "native"
-    and (
-      (require("scoper").config.lsp or {}).mode ~= nil
-      or (require("scoper").config.lsp or {}).clangd == true
-    )
+  result.automatic = automatic_enabled(result.mode)
   result.effective = M._owned_cmd and M._cmd and vim.deepcopy(M._cmd) or nil
   return result
 end

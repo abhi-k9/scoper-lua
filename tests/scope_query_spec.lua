@@ -15,6 +15,69 @@ describe("shared scope query plans", function()
     vim.fn.delete(root, "rf")
   end)
 
+  it("keeps glob syntax in a project directory literal for relative includes", function()
+    local project = root .. "/repo[ab]"
+    vim.fn.mkdir(project .. "/src", "p")
+    local definition = { include = { "src/**/*.c" }, exclude = {} }
+    local query = Scope.query(definition, project, true)
+    assert.same({ project .. "/src" }, query.roots)
+    assert.is_true(query.matches(project .. "/src/a.c"))
+    assert.is_false(query.matches(root .. "/repoa/src/a.c"))
+    local excluded = Scope.excluded_directory_matcher(definition, project, true)
+    assert.is_true(excluded(project .. "/docs"))
+    assert.is_false(excluded(project .. "/src"))
+  end)
+
+  it(
+    "bounds absolute includes to existing bracket directories and preserves class globs",
+    function()
+      local literal, sibling = root .. "/external[ab]/lib", root .. "/externala/lib"
+      vim.fn.mkdir(literal, "p")
+      vim.fn.mkdir(sibling, "p")
+      local project = root .. "/src"
+      local query = Scope.query({ include = { literal } }, project, true)
+      assert.same({ literal }, query.roots)
+      assert.is_true(query.matches(literal .. "/b.c"))
+      assert.is_false(query.matches(sibling .. "/b.c"))
+      local children = Scope.query({ include = { literal .. "/**/*.cpp" } }, project, true)
+      assert.same({ literal }, children.roots)
+      assert.is_true(children.matches(literal .. "/deep/a.cpp"))
+      assert.is_false(children.matches(sibling .. "/deep/a.cpp"))
+      local glob = Scope.query({ include = { root .. "/external[ac]/lib" } }, project, true)
+      assert.is_true(glob.matches(sibling))
+      assert.is_false(glob.matches(literal))
+    end
+  )
+
+  it("applies basename exclusions to an individually included external file", function()
+    local file = root .. "/outside/lib/skip.c"
+    vim.fn.writefile({}, file)
+    local query = Scope.query({ include = { file }, exclude = { "skip.c" } }, root .. "/src", true)
+    assert.same({ file }, query.roots)
+    assert.is_false(query.matches(file))
+  end)
+
+  it("does not admit a literal bracket directory through a filename glob", function()
+    local matches = Scope.compile({ include = { "src/[ab].c" } }, root)
+    assert.is_true(matches("src/a.c"))
+    assert.is_false(matches("src/[ab].c/other.h"))
+  end)
+
+  it("stats a shared glob root once and reports each missing include", function()
+    local stat, calls = vim.uv.fs_stat, 0
+    vim.uv.fs_stat = function(...)
+      calls = calls + 1
+      return stat(...)
+    end
+    local ok, q =
+      pcall(Scope.query, { include = { "src/*.c", "src/*.h", "no/*.c", "no/*.h" } }, root, true)
+    vim.uv.fs_stat = stat
+    assert.is_true(ok, tostring(q))
+    assert.same({ root .. "/src" }, q.roots)
+    assert.same({ "no/*.c", "no/*.h" }, q.missing)
+    assert.equals(2, calls)
+  end)
+
   it("uses literal files as bounded search roots", function()
     local query = Scope.query({ include = { "src/main.c" }, exclude = {} }, root, true)
     assert.is_true(query.restricted)

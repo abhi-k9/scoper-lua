@@ -8,6 +8,7 @@
 -- compile_commands entry is resolved against that entry's own `directory`
 -- (per the JSON Compilation Database spec), NOT against nvim's cwd.
 
+local Files = dofile("tests/fixtures/files.lua")
 local lsp = require("scoper.lsp")
 local State = require("scoper.state")
 local Path = require("scoper.path")
@@ -217,6 +218,65 @@ describe("scoper.lsp filtered compile_commands", function()
     teardown_project(p)
   end)
 
+  it("publishes a stable digest independent of JSON object key order", function()
+    local entry = p.entry("src/a.c")
+    entry.arguments = { "cc", "-DFIRST", "-DSECOND", "-c", entry.file }
+    entry.metadata = { z = "last", a = "first" }
+    vim.fn.writefile({ vim.json.encode({ entry }) }, p.cc)
+    local dir = assert(lsp.write_filtered_compile_commands())
+    local canonical = vim.json.encode({ entry }, { sort_keys = true })
+    assert.equals(vim.fn.sha256(canonical), vim.fs.basename(dir))
+    assert.same({ canonical }, vim.fn.readfile(dir .. "/compile_commands.json"))
+  end)
+
+  it("reuses a complete peer publication when replacing it is refused", function()
+    local util = require("scoper.util")
+    local write = util.atomic_write
+    local refused = false
+    util.atomic_write = function(path, lines)
+      if path:match("/objects/.+/compile_commands%.json$") then
+        assert(write(path, lines))
+        refused = true
+        return false, "rename failed: EPERM"
+      end
+      return write(path, lines)
+    end
+    local ok, dir, info = pcall(lsp.write_filtered_compile_commands)
+    util.atomic_write = write
+    assert.is_true(ok, dir)
+    assert.is_true(refused)
+    assert.is_string(dir, info)
+    assert.same({ p.entry("src/a.c") }, read_json(dir .. "/compile_commands.json"))
+  end)
+
+  it("rebuilds when a bracket component changes from a class to a literal directory", function()
+    State.clear_active()
+    local outside = Path.normalize(p.data)
+    local literal = outside .. "/project[ab]"
+    local wildcard = outside .. "/projecta"
+    vim.fn.mkdir(wildcard, "p")
+    local entries = { p.entry("x.c"), p.entry("x.c") }
+    entries[1].file, entries[2].file = literal .. "/x.c", wildcard .. "/x.c"
+    vim.fn.writefile({ vim.json.encode(entries) }, p.cc)
+    State.add_paths(literal .. "/**/*.c")
+    local first = assert(lsp.write_filtered_compile_commands())
+    assert.same({ entries[2] }, read_json(first .. "/compile_commands.json"))
+    vim.fn.mkdir(literal, "p")
+    local second = assert(lsp.write_filtered_compile_commands())
+    assert.same({ entries[1] }, read_json(second .. "/compile_commands.json"))
+    assert.same({ entries[2] }, read_json(first .. "/compile_commands.json"))
+  end)
+
+  it("rejects a complete JSON prefix followed by a raw NUL", function()
+    local dir = assert(lsp.write_filtered_compile_commands())
+    local before = vim.fn.readfile(dir .. "/compile_commands.json", "b")
+    vim.fn.writefile({ "[]\ntrailing" }, p.cc, "b")
+    local output, reason = lsp.write_filtered_compile_commands()
+    assert.is_nil(output)
+    assert.matches("not valid JSON", reason)
+    assert.same(before, vim.fn.readfile(dir .. "/compile_commands.json", "b"))
+  end)
+
   it("writes the entries in scope and points clangd at them", function()
     local dir, info, changed = lsp.write_filtered_compile_commands()
     assert.is_truthy(info:find("1/2 entries kept", 1, true))
@@ -416,6 +476,58 @@ describe("scoper.lsp filtered compile_commands", function()
     assert.equals(2, #read_json(result .. "/compile_commands.json"))
   end)
 
+  it("recovers strict preparation when a concurrent publisher replaces the output", function()
+    local original, calls, delivered = vim.system, 0, nil
+    vim.system = function(cmd, _, callback)
+      calls = calls + 1
+      local output = require("scoper.cdb").run(read_json(cmd[#cmd - 1]))
+      if calls == 1 then
+        local path = output.dir .. "/compile_commands.json"
+        assert(require("scoper.util").atomic_write(path, vim.fn.readfile(path)))
+      end
+      vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
+      callback({ code = 0 })
+    end
+    local ok, err = pcall(lsp._filter_async, function(dir)
+      delivered = { dir = dir }
+    end, { no_sync = true })
+    vim.wait(1000, function()
+      return delivered ~= nil
+    end)
+    vim.system = original
+    assert.is_true(ok, err)
+    assert.is_string(delivered.dir)
+    assert.equals(2, calls)
+  end)
+
+  it("retries a worker failure when the source is replaced before delivery", function()
+    local original, calls, delivered, result = vim.system, 0, false, nil
+    vim.system = function(cmd, _, callback)
+      calls = calls + 1
+      local output
+      if calls == 1 then
+        output = { info = "compile_commands.json is not valid JSON" }
+        p.write_cc({ p.entry("src/new.c") })
+      else
+        output = require("scoper.cdb").run(read_json(cmd[#cmd - 1]))
+      end
+      vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
+      callback({ code = 0 })
+    end
+    local ok, err = pcall(lsp._filter_async, function(dir)
+      delivered, result = true, dir
+    end)
+    vim.wait(1000, function()
+      return delivered
+    end)
+    vim.system = original
+
+    assert.is_true(ok, err)
+    assert.equals(2, calls)
+    assert.is_string(result)
+    assert.equals(2, #read_json(result .. "/compile_commands.json"))
+  end)
+
   it("rejects incomplete worker replies and outputs removed before delivery", function()
     local original = vim.system
     local ok, err = pcall(function()
@@ -521,10 +633,7 @@ describe("scoper.lsp filtered compile_commands", function()
     assert.is_truthy(info:find("1/2 entries kept", 1, true))
     assert.is_true(changed)
     assert.equals(1, #read_json(dir .. "/compile_commands.json"))
-    assert.are.same(
-      {},
-      vim.fn.glob(vim.fs.dirname(vim.fs.dirname(dir)) .. "/.scoper-job-*", true, true)
-    )
+    assert.are.same({}, Files.matching(vim.fs.dirname(vim.fs.dirname(dir)), "^%.scoper%-job%-"))
     local _, info2, changed2 = lsp.write_filtered_compile_commands()
     assert.is_truthy(info2:find("(cached)", 1, true))
     assert.is_false(changed2)

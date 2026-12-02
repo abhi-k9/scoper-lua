@@ -65,6 +65,12 @@ describe("operation-local compilation database resolution", function()
     end
   end)
 
+  it("reuses the selected database for a reload without clients to restart", function()
+    LSP.reload_clangd({ auto = true })
+    assert.equals(1, calls)
+    assert.is_true(vim.tbl_contains(LSP._cmd, "--compile-commands-dir=" .. root))
+  end)
+
   it("resolves arbitrary callbacks afresh for each command", function()
     local selected = root .. "/compile_commands.json"
     Scoper.config.compilation_database.resolver = function()

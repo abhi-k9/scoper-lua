@@ -2,9 +2,9 @@ name: Scoper reference behavior
 on:
   workflow_dispatch:
   push:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
   pull_request:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
 permissions:
   contents: read
 jobs:
@@ -69,6 +69,8 @@ jobs:
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
         run: nvim --headless --noplugin -u NONE -l tests/run.lua
+      - name: Require deterministic publication from the extracted plugin
+        run: python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
       - name: Build and exercise the standalone executable
         shell: bash
         run: |

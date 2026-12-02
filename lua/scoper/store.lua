@@ -1,9 +1,26 @@
 -- Versioned on-disk scope storage. Each instance owns its read baseline and
 -- lock; it never reaches into the active project or UI configuration.
 local Path = require("scoper.path")
+local Scope = require("scoper.scope")
 local Util = require("scoper.util")
 local M = {}
 M.SCHEMA_VERSION = 1
+
+local function back_up(path, contents)
+  local stamp = os.date("%Y%m%d-%H%M%S")
+  for n = 0, 99 do
+    local backup = ("%s.corrupt-%s%s"):format(path, stamp, n > 0 and ("-" .. n) or "")
+    local fd, _, code = vim.uv.fs_open(backup, "wx", 384)
+    if fd then
+      local written = vim.uv.fs_write(fd, contents, 0)
+      local closed = vim.uv.fs_close(fd)
+      if written == #contents and closed then return backup end
+      vim.uv.fs_unlink(backup)
+      return nil
+    end
+    if code ~= "EEXIST" then return nil end
+  end
+end
 
 function M.new(root, fresh_state)
   local data_dir = vim.fn.stdpath("data") .. "/scoper"
@@ -15,22 +32,6 @@ function M.new(root, fresh_state)
     local fresh = fresh_state()
     return fresh.scopes.default or fresh.scopes[fresh.active]
   end
-  local function fallback_scope(scopes)
-    if scopes.default then return "default" end
-    local names = vim.tbl_keys(scopes)
-    table.sort(names)
-    return names[1]
-  end
-
-  -- Scope names are command-friendly identifiers; "." and ".." are out.
-  -- pipeline.lua additionally encodes names that cannot be filesystem components.
-  local function valid_scope_name(name)
-    return type(name) == "string"
-      and name:match("^[%w_%-%.]+$") ~= nil
-      and name ~= "."
-      and name ~= ".."
-  end
-
   -- The strings of list `t`, in order; anything else is dropped.
   local function strings(t)
     local out = {}
@@ -38,10 +39,6 @@ function M.new(root, fresh_state)
       if type(v) == "string" and v ~= "" then out[#out + 1] = v end
     end
     return out
-  end
-
-  local function store_dir()
-    return data_dir
   end
 
   -- Where on disk the per-project state file lives. We hash the cwd
@@ -57,13 +54,10 @@ function M.new(root, fresh_state)
   -- otherwise get two unrelated state files. A file saved under the
   -- case-sensitive hash (legacy_store_path) is still read and moves to the
   -- new name on the next save; on other platforms both paths are identical.
-  local function store_path()
-    return store_dir() .. "/" .. Util.cwd_hash(Path.key(root)) .. ".json"
-  end
-
-  local function legacy_store_path()
-    return store_dir() .. "/" .. Util.cwd_hash(root) .. ".json"
-  end
+  local key = Path.key(root)
+  local state_path = data_dir .. "/" .. Util.cwd_hash(key) .. ".json"
+  local legacy_path = key == root and state_path
+    or data_dir .. "/" .. Util.cwd_hash(root) .. ".json"
 
   -- Content identity of the state this instance actually read or published.
   -- Mutation frequency is low and state is small, so compare the contents rather
@@ -75,22 +69,27 @@ function M.new(root, fresh_state)
   local read_reason
 
   local function read_source()
-    local path = store_path()
+    local path = state_path
     local st, err, code = vim.uv.fs_stat(path)
-    if not st and (code == "ENOENT" or code == "ENOTDIR") then
-      path = legacy_store_path()
+    if not st and state_path ~= legacy_path and (code == "ENOENT" or code == "ENOTDIR") then
+      path = legacy_path
       st, err, code = vim.uv.fs_stat(path)
     end
     if not st and (code == "ENOENT" or code == "ENOTDIR") then
-      return { version = "missing:" .. store_path(), path = path }
+      return { version = "missing:" .. state_path, path = path }
     end
     if st and st.type == "file" then
-      local ok, lines = pcall(vim.fn.readfile, path)
+      local ok, lines = pcall(vim.fn.readfile, path, "b")
       if ok then
+        -- readfile represents a literal NUL as a newline inside a list item.
+        for i, line in ipairs(lines) do
+          lines[i] = line:gsub("\n", "\0")
+        end
+        local contents = table.concat(lines, "\n")
         return {
           path = path,
-          lines = lines,
-          version = path .. "\0" .. vim.fn.sha256(table.concat(lines, "\n")),
+          contents = contents,
+          version = path .. "\0" .. vim.fn.sha256(contents),
         }
       end
       err = lines
@@ -100,16 +99,12 @@ function M.new(root, fresh_state)
     return { path = path, error = tostring(err) }
   end
 
-  local function ensure_dir()
-    vim.fn.mkdir(store_dir(), "p")
-  end
-
   -- Publish an already-populated directory to acquire the per-project lock.
   -- Unlike a leased file, a live writer's lock is never expired by elapsed time.
   -- Unique owner markers let a reclaimer/releaser remove only the owner it saw;
   -- rmdir then cannot remove a newly published, nonempty owner's directory.
   local function acquire_lock()
-    local path = store_path() .. ".lock"
+    local path = state_path .. ".lock"
     -- PID liveness is meaningful only on the host that created the lock.
     local hostname = vim.uv.os_gethostname()
     local host = hostname and hostname ~= "" and vim.fn.sha256(hostname):sub(1, 16) or nil
@@ -174,7 +169,7 @@ function M.new(root, fresh_state)
   local function read_state(source)
     read_error, read_reason = nil, nil
     source = source or read_source()
-    local path, lines = source.path, source.lines
+    local path, contents = source.path, source.contents
     file_version = source.version
     if source.error then
       read_error = source.error
@@ -188,28 +183,27 @@ function M.new(root, fresh_state)
       )
       return nil
     end
-    if not lines then return fresh_state() end
+    if not contents then return fresh_state() end
 
-    local ok, parsed = pcall(vim.json.decode, table.concat(lines, "\n"))
+    local ok, parsed
+    if not contents:find("\0", 1, true) then
+      ok, parsed = pcall(vim.json.decode, (contents:gsub("^\239\187\191", "")))
+    end
     if not ok or type(parsed) ~= "table" or vim.islist(parsed) then
-      -- EXCL: never overwrite an earlier backup from the same second.
-      local stamp, backup, copied = os.date("%Y%m%d-%H%M%S"), nil, nil
-      for n = 0, 99 do
-        backup = ("%s.corrupt-%s%s"):format(path, stamp, n > 0 and ("-" .. n) or "")
-        copied = vim.uv.fs_copyfile(path, backup, { excl = true })
-        if copied or vim.uv.fs_stat(backup) == nil then break end
-      end
-      if not copied then
+      -- Preserve the bytes that failed to parse even if another editor
+      -- publishes a replacement between the read and this backup.
+      local backup = back_up(path, contents)
+      if not backup then
         read_error, read_reason = "corrupt state could not be backed up", "io_error"
       end
       notify(
         ("Scoper: corrupt state file. %s"):format(
-          copied and ("Using defaults; the old file is kept as " .. backup)
+          backup and ("Using defaults; the old file is kept as " .. backup)
             or ("Could not back up " .. path .. "; saves are blocked until a successful reload")
         ),
         vim.log.levels.WARN
       )
-      if not copied then return nil end
+      if not backup then return nil end
       return fresh_state()
     end
 
@@ -242,7 +236,7 @@ function M.new(root, fresh_state)
     --     that aren't strings.
     if type(parsed.scopes) ~= "table" then parsed.scopes = {} end
     for name, sc in pairs(parsed.scopes) do
-      if type(sc) ~= "table" or not valid_scope_name(name) then
+      if type(sc) ~= "table" or not Scope.valid_name(name) then
         parsed.scopes[name] = nil
       else
         sc.include = type(sc.include) == "table" and strings(sc.include) or {}
@@ -251,7 +245,7 @@ function M.new(root, fresh_state)
     end
     if vim.tbl_isempty(parsed.scopes) then parsed.scopes.default = fresh_scope() end
     if type(parsed.active) ~= "string" or not parsed.scopes[parsed.active] then
-      parsed.active = fallback_scope(parsed.scopes)
+      parsed.active = Scope.fallback_name(parsed.scopes)
     end
     parsed.enabled = parsed.enabled == true
     return parsed
@@ -263,7 +257,8 @@ function M.new(root, fresh_state)
     else
       local called
       called, ok, err = pcall(function()
-        ensure_dir()
+        local made, mkdir_err = Util.ensure_directory(data_dir)
+        if not made then return false, mkdir_err end
         lock, err = acquire_lock()
         if not lock then return false, err end
         local source = read_source()
@@ -274,7 +269,7 @@ function M.new(root, fresh_state)
         end
         -- A caller may save a newly required module before load(). It is safe
         -- to initialize an absent store, but never to overwrite unread scopes.
-        if file_version == nil and not source.lines then file_version = source.version end
+        if file_version == nil and not source.contents then file_version = source.version end
         if source.version ~= file_version then
           read_error = "state changed in another editor; reload state explicitly before saving"
           read_reason = "conflict"
@@ -285,8 +280,8 @@ function M.new(root, fresh_state)
         local publication = vim.deepcopy(state)
         publication.schema_version = M.SCHEMA_VERSION
         local encoded = vim.json.encode(publication)
-        local written, write_err = Util.atomic_write(store_path(), { encoded })
-        if written then file_version = store_path() .. "\0" .. vim.fn.sha256(encoded) end
+        local written, write_err = Util.atomic_write(state_path, { encoded })
+        if written then file_version = state_path .. "\0" .. vim.fn.sha256(encoded .. "\n") end
         return written, write_err
       end)
       if not called then
@@ -297,7 +292,7 @@ function M.new(root, fresh_state)
     if not ok then
       notify(
         ("Scoper: failed to save %s (%s). %s"):format(
-          store_path(),
+          state_path,
           err,
           read_error
               and "The change applies to this session only; reload state explicitly before saving."
@@ -311,7 +306,9 @@ function M.new(root, fresh_state)
   end
 
   return {
-    path = store_path,
+    path = function()
+      return state_path
+    end,
     source = read_source,
     load = read_state,
     save = save,

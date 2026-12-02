@@ -33,13 +33,15 @@ if vim.fn.filereadable(checkout .. "/lazy-lock.json") == 1 then
   for _, file in ipairs({ "init.lua", "lazy-lock.json", "README.md", "CHANGES.md" }) do
     copy(file)
   end
-  for _, tree in ipairs({ "lua", "docs", "scoper.nvim/lua", "scoper.nvim/plugin" }) do
+  for _, tree in ipairs({ "lua", "doc", "docs", "scoper.nvim/lua", "scoper.nvim/plugin" }) do
     for name, kind in vim.fs.dir(checkout .. "/" .. tree, { depth = math.huge }) do
       if kind == "file" then copy(tree .. "/" .. name) end
     end
   end
 end
 
+local runner = debug.getinfo(1, "S").source:sub(2)
+local child_init = vim.fs.joinpath(vim.fs.dirname(vim.fs.abspath(runner)), "child_init.lua")
 local target = arg[1] or "tests/"
 local stat = vim.uv.fs_stat(target)
 assert(stat, "test target does not exist: " .. target)
@@ -64,18 +66,23 @@ if stat.type == "file" then
       "--headless",
       "--noplugin",
       "-u",
-      "tests/minimal_init.lua",
+      child_init,
       "-c",
       'lua require("plenary.busted").run(vim.env.NVIM_TEST_SPEC)',
     }, { env = { NVIM_TEST_SPEC = vim.fn.fnamemodify(target, ":p") }, text = true })
     :wait(60000)
   io.stdout:write(result.stdout or "")
   io.stderr:write(result.stderr or "")
-  vim.cmd(("cquit %d"):format(result.code ~= 0 and 1 or 0))
+  if result.code == 124 then
+    io.stderr:write(("tests: %s timed out after 60 seconds\n"):format(target))
+  elseif result.signal ~= 0 then
+    io.stderr:write(("tests: %s terminated by signal %d\n"):format(target, result.signal))
+  end
+  vim.cmd(("cquit %d"):format((result.code ~= 0 or result.signal ~= 0) and 1 or 0))
   return
 end
 require("plenary.test_harness").test_directory(target, {
-  minimal_init = "tests/minimal_init.lua",
+  minimal_init = child_init,
   -- This entrypoint serves standalone Scoper and the full host config.
   -- Sequential children avoid shared-cache contention and UI timer starvation.
   sequential = true,

@@ -104,7 +104,7 @@ three shapes:
 
 ### Project configuration
 
-Optional [`.scoper.json`](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/scoper-project-config.md) files provide settings
+Optional [`.scoper.json`](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-project-config.md) files provide settings
 and initial named scopes per configured root. Existing saved state is retained.
 
 | Command | What |
@@ -135,7 +135,7 @@ existing project. The enabled state is persisted alongside the active scope.
 
 ### Search within scope
 
-See the [glob cheatsheet](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/glob-cheatsheet.md) for common include/exclude patterns.
+See the [glob cheatsheet](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/glob-cheatsheet.md) for common include/exclude patterns.
 
 | Command | What |
 |---|---|
@@ -234,8 +234,25 @@ Special cases:
 - Paths with spaces are supported. Picker paths remain literal; a backend that
   would expand a literal path into another location is refused.
 
-The [state and scope guide](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/scoper-core-notes.md) documents the shared
+The [state and scope guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-core-notes.md) documents the shared
 query representation, project resolver, snapshots and compatibility boundaries.
+
+### Displaying scope membership in Neo-tree
+
+The host configuration also provides `:ScoperMarkersToggle` for optional Neo-tree
+markers and `:ScoperFilterToggle` for an optional includes-minus-excludes view.
+These host commands change presentation only and are not part of the standalone
+Scoper plugin. Filtering retains navigation ancestors and uncertain directories;
+see the host [explorer settings](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/configuration/search-session-configuration.md#optional-scoped-only-neo-tree-view).
+
+`require("scoper").excluded_directory_matcher(root)` returns a captured predicate
+that proves a directory subtree outside the effective scope, either through
+exclusions or lack of overlap with every include region. Literal includes retain
+their ancestors and descendants. Glob includes conservatively retain the subtree
+below their complete literal ancestor; `**/*.cpp` cannot rule out any directory.
+Empty includes admit everything, and exclusions always win. Disabled Scoper,
+paths outside the root and uncertain cases return false. The predicate performs
+no directory traversal and caches at most 4,096 path results per snapshot.
 
 ## Multiple scopes per project
 
@@ -439,9 +456,9 @@ not protection against deliberate metadata-preserving tampering. Close editors
 using the cache before deleting it; automatic cross-editor cache deletion is not
 performed.
 
-See the [integration guide](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/scoper-integration-notes.md) for full mode
+See the [integration guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-integration-notes.md) for full mode
 and compatibility tables, source precedence/limits, query-driver trust,
-startup/refresh policy, ownership and public status fields. This README's
+startup/refresh policy, ownership and public status fields. This guide's
 remaining sections describe clangd behavior that filtering cannot generalize
 away.
 
@@ -565,7 +582,7 @@ vim.api.nvim_create_autocmd("User", {
 
 `require("scoper").snapshot()` and `status_snapshot()` return isolated copies.
 Use supported mutators and capture revisions for delayed work; legacy mutable
-accessors do not track direct writes. See the [state guide](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/scoper-core-notes.md)
+accessors do not track direct writes. See the [state guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-core-notes.md)
 for field/return contracts and explicit conflict recovery.
 
 ## Limitations
@@ -594,12 +611,11 @@ for field/return contracts and explicit conflict recovery.
 
 ## Testing
 
-Unit tests live under `tests/` and use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s
+Unit tests live under `tests/` and use [plenary.nvim](https://github.com/abhi-k9/plenary.nvim)'s
 busted-style runner, one Neovim process per spec file, run sequentially. The Windows-only
 rules (case-insensitive paths, device prefixes, root- and
 drive-relative paths) run on every OS by forcing the Windows branch.
-CI (the host config's `test-scoper` job) runs them on Ubuntu and
-Windows.
+This repository’s CI runs the suite on Ubuntu, macOS and Windows.
 
 ```bash
 make test      # plenary specs (uses its own Plenary clone under stdpath('cache')/config-tests)
@@ -607,7 +623,7 @@ make lint      # luacheck lua/ plugin/ tests/
 make format    # stylua in place (aligned blocks are fenced with
                #   -- stylua: ignore start / -- stylua: ignore end)
 make fmt-check # stylua --check (no writes)
-make check     # lint + fmt-check (what CI runs)
+make check     # lint + fmt-check
 make clean     # delete the cloned test dependencies
 ```
 
@@ -658,18 +674,3 @@ dead-owner recovery. The host config's `tests/scoper_telescope_spec.lua` runs
 the actual pinned Telescope and ripgrep. Standalone specs still use controlled
 picker modules and LSP clients; a full native debugger/clangd matrix is not
 covered by this suite.
-
-The host configuration also provides `:ScoperMarkersToggle` for optional Neo-tree
-markers and `:ScoperFilterToggle` for an optional includes-minus-excludes view.
-These host commands change presentation only and are not part of the standalone
-Scoper plugin. Filtering retains navigation ancestors and uncertain directories;
-see the host [explorer settings](https://github.com/abhi-k9/nvim-config/blob/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/docs/search-session-configuration.md#optional-scoped-only-neo-tree-view).
-
-`require("scoper").excluded_directory_matcher(root)` returns a captured predicate
-that proves a directory subtree outside the effective scope, either through
-exclusions or lack of overlap with every include region. Literal includes retain
-their ancestors and descendants. Glob includes conservatively retain the subtree
-below their complete literal ancestor; `**/*.cpp` cannot rule out any directory.
-Empty includes admit everything, and exclusions always win. Disabled Scoper,
-paths outside the root and uncertain cases return false. The predicate performs
-no directory traversal and caches at most 4,096 path results per snapshot.
