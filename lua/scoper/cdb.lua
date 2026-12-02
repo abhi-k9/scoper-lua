@@ -59,8 +59,9 @@ end
 -- A stat sandwich prevents recording a newer file's identity for older bytes.
 local function intact_object(path, expected)
   local before = M.stamp(path)
-  if not before or before.size ~= #expected then return nil end
-  if read_file(path, before.size) ~= expected then return nil end
+  if not before or before.size ~= #expected + 1 then return nil end
+  local bytes = read_file(path, before.size)
+  if not bytes or bytes:sub(-1) ~= "\n" or bytes:find(expected, 1, true) ~= 1 then return nil end
   local after = M.stamp(path)
   if M.same_stamp(before, after) then return after end
 end
@@ -164,7 +165,6 @@ function M.run(job)
   -- automatic reload can skip restarting clangd. Different scope contents
   -- use separate directories. The meta file hashes the current output.
   local digest = vim.fn.sha256(encoded)
-  local published = encoded .. "\n"
   local changed = digest ~= job.old_digest
   -- Content-addressed outputs are immutable to cooperating writers. A newer
   -- source generation can update the advisory metadata pointer without
@@ -185,16 +185,18 @@ function M.run(job)
   -- Other editors/clangd must not observe a partially written database. Actual
   -- filesystem notifications vary by platform; correctness relies on complete
   -- publication and generation checks, not a particular watcher event sequence.
-  local out_stamp = intact_object(out_path, published)
+  local out_stamp = intact_object(out_path, encoded)
   if not out_stamp then
     local ok_w, w_err = Util.atomic_write(out_path, { encoded })
-    if not ok_w then
+    -- Windows can refuse replacement while a peer has the winning object open.
+    -- Reuse it only after verifying the complete bytes and generation.
+    out_stamp = intact_object(out_path, encoded)
+    if not ok_w and not out_stamp then
       return {
         info = "filter " .. w_err,
         warn = "Scoper: failed to install filtered compile_commands: " .. w_err,
       }
     end
-    out_stamp = intact_object(out_path, published)
     if not out_stamp then
       return {
         info = "filtered database changed during publication",

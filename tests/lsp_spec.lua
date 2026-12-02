@@ -229,6 +229,26 @@ describe("scoper.lsp filtered compile_commands", function()
     assert.same({ canonical }, vim.fn.readfile(dir .. "/compile_commands.json"))
   end)
 
+  it("reuses a complete peer publication when replacing it is refused", function()
+    local util = require("scoper.util")
+    local write = util.atomic_write
+    local refused = false
+    util.atomic_write = function(path, lines)
+      if path:match("/objects/.+/compile_commands%.json$") then
+        assert(write(path, lines))
+        refused = true
+        return false, "rename failed: EPERM"
+      end
+      return write(path, lines)
+    end
+    local ok, dir, info = pcall(lsp.write_filtered_compile_commands)
+    util.atomic_write = write
+    assert.is_true(ok, dir)
+    assert.is_true(refused)
+    assert.is_string(dir, info)
+    assert.same({ p.entry("src/a.c") }, read_json(dir .. "/compile_commands.json"))
+  end)
+
   it("rebuilds when a bracket component changes from a class to a literal directory", function()
     State.clear_active()
     local outside = Path.normalize(p.data)
