@@ -48,6 +48,13 @@ local function stale_result()
   return { info = "compile_commands.json changed while filtering", stale_source = true }
 end
 
+-- Bound GC work to the size of this job and respect the host's GC setting.
+function M.step_gc(size)
+  if collectgarbage("isrunning") then
+    collectgarbage("step", math.min(4096, math.ceil(size / 1024)))
+  end
+end
+
 local function read_file(path, size)
   local fd = vim.uv.fs_open(path, "r", 0)
   if not fd then return nil end
@@ -153,13 +160,15 @@ function M.run(job)
   local bad = M.invalid(entries)
   if bad then return { info = "compile_commands.json is not a compilation database: " .. bad } end
 
-  local kept = entries
+  local total = #entries
   if job.kind ~= "copy" then
-    kept = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
+    entries = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
   end
+  local kept = #entries
+  if kept < total then M.step_gc(job.meta.source.size * (total - kept) / total) end
   -- Workers run in separate Lua processes with different table iteration orders.
   -- Canonicalize object keys so identical commands reuse the same object.
-  local encoded = vim.json.encode(kept, { sort_keys = true })
+  local encoded = vim.json.encode(entries, { sort_keys = true })
   -- Did the database clangd will read actually change? Source-database
   -- edits affecting only entries outside this scope rewrite nothing, so
   -- automatic reload can skip restarting clangd. Different scope contents
@@ -211,7 +220,7 @@ function M.run(job)
   local meta = vim.tbl_extend(
     "force",
     job.meta,
-    { digest = digest, out_stamp = out_stamp, kept = #kept, total = #entries }
+    { digest = digest, out_stamp = out_stamp, kept = kept, total = total }
   )
   Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { vim.json.encode(meta) })
 
@@ -222,10 +231,10 @@ function M.run(job)
     out_stamp = out_stamp,
     reason = job.kind == "copy" and "selected" or "filtered",
     source = job.cc,
-    kept = #kept,
-    total = #entries,
+    kept = kept,
+    total = total,
     context = job.context,
-    info = ("%d/%d entries kept → %s"):format(#kept, #entries, out_path),
+    info = ("%d/%d entries kept → %s"):format(kept, total, out_path),
     changed = changed,
   }
 end

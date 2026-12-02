@@ -131,9 +131,7 @@ function M.write_filtered_compile_commands(opts)
       res = Cdb.run(job)
       -- The synchronous reader has released the decoded command tables.
       -- Do a proportional, capped GC step here before returning to editor callbacks.
-      if job.meta.source and collectgarbage("isrunning") then
-        collectgarbage("step", math.min(4096, math.ceil(job.meta.source.size / 1024)))
-      end
+      if job.meta.source then Cdb.step_gc(job.meta.source.size) end
     end
     local same_context = true
     if job then
