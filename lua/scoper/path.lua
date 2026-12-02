@@ -261,6 +261,22 @@ function M.first_glob(path)
   return pos
 end
 
+-- Existing literal bracket components can change the meaning of an absolute
+-- include even when the stored pattern and compilation database are unchanged.
+function M.capture_brackets(includes)
+  local positions
+  for _, entry in ipairs(includes or {}) do
+    if entry:find("[", 1, true) then
+      local path = M.normalize(entry)
+      if M.is_absolute(path) then
+        positions = positions or {}
+        positions[entry] = M.first_glob(path) or 0
+      end
+    end
+  end
+  return positions
+end
+
 function M.is_glob(s)
   if not s:find("[", 1, true) then return M.has_glob_syntax(s) end
   return M.first_glob(M.normalize(s)) ~= nil

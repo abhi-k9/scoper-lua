@@ -154,7 +154,7 @@ function M.run(job)
 
   local kept = entries
   if job.kind ~= "copy" then
-    kept = M.filter(entries, Scope.compile(job.scope, job.root, true), job.root)
+    kept = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
   end
   -- Workers run in separate Lua processes with different table iteration orders.
   -- Canonicalize object keys so identical commands reuse the same object.

@@ -21,18 +21,18 @@ end
 
 -- Only the include expression supplies glob syntax. Its project directory
 -- may itself contain brackets, so keep the literal ancestor out of the glob.
-local function include_region(entry, root)
+local function include_region(entry, root, brackets)
   if not Path.has_glob_syntax(entry) then return Path.absolute(entry, root) end
   local pattern = Path.normalize(entry)
-  local first = Path.first_glob(pattern)
-  if not first then return Path.absolute(pattern, root) end
+  local first = (brackets and brackets[entry]) or Path.first_glob(pattern)
+  if not first or first == 0 then return Path.absolute(pattern, root) end
   local prefix = pattern:sub(1, first - 1):match("^.*/")
     or (Path.is_windows and pattern:match("^%a:"))
     or ""
   return Path.absolute(prefix == "" and "." or prefix, root), pattern:sub(#prefix + 1)
 end
 
-function M.compile(scope, cwd, already_absolute)
+function M.compile(scope, cwd, already_absolute, brackets)
   cwd = Path.normalize(cwd)
   local includes = scope.include or {}
   local aliases = {}
@@ -42,7 +42,7 @@ function M.compile(scope, cwd, already_absolute)
   local cwd_key = Path.fold(canonical(cwd))
   local dirs, globs, excludes = {}, {}, {}
   for _, entry in ipairs(includes) do
-    local region, pattern = include_region(entry, cwd)
+    local region, pattern = include_region(entry, cwd, brackets)
     if pattern then
       local base = Path.fold(canonical(region))
       local prefix = base:sub(-1) == "/" and base or base .. "/"

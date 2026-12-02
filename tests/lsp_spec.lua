@@ -229,6 +229,24 @@ describe("scoper.lsp filtered compile_commands", function()
     assert.same({ canonical }, vim.fn.readfile(dir .. "/compile_commands.json"))
   end)
 
+  it("rebuilds when a bracket component changes from a class to a literal directory", function()
+    State.clear_active()
+    local outside = Path.normalize(p.data)
+    local literal = outside .. "/project[ab]"
+    local wildcard = outside .. "/projecta"
+    vim.fn.mkdir(wildcard, "p")
+    local entries = { p.entry("x.c"), p.entry("x.c") }
+    entries[1].file, entries[2].file = literal .. "/x.c", wildcard .. "/x.c"
+    vim.fn.writefile({ vim.json.encode(entries) }, p.cc)
+    State.add_paths(literal .. "/**/*.c")
+    local first = assert(lsp.write_filtered_compile_commands())
+    assert.same({ entries[2] }, read_json(first .. "/compile_commands.json"))
+    vim.fn.mkdir(literal, "p")
+    local second = assert(lsp.write_filtered_compile_commands())
+    assert.same({ entries[1] }, read_json(second .. "/compile_commands.json"))
+    assert.same({ entries[2] }, read_json(first .. "/compile_commands.json"))
+  end)
+
   it("rejects a complete JSON prefix followed by a raw NUL", function()
     local dir = assert(lsp.write_filtered_compile_commands())
     local before = vim.fn.readfile(dir .. "/compile_commands.json", "b")

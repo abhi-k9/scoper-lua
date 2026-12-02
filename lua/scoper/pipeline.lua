@@ -33,7 +33,7 @@ function M.resolve(context)
 end
 -- Reuse a resolution only within the same operation. Independent callers still
 -- resolve afresh, including arbitrary resolver callbacks and external changes.
-function M.context_key(selection)
+function M.context_key(selection, brackets)
   local snap = State.snapshot and State.snapshot()
     or { root = State.root(), scope = State.active_name(), definition = State.active_scope() }
   selection = selection or M.resolve(snap)
@@ -51,7 +51,8 @@ function M.context_key(selection)
     lsp.clangd_args or vim.NIL,
     lsp.extra_args or vim.NIL,
     lsp.query_drivers or vim.NIL,
-  })),
+    brackets or (snap.definition and Path.capture_brackets(snap.definition.include)),
+  }, { sort_keys = true })),
     selection
 end
 -- ---------------------------------------------------------------------------
@@ -130,7 +131,7 @@ function M.write_filtered_compile_commands(opts)
       res = Cdb.run(job)
       -- The synchronous reader has released the decoded command tables.
       -- Do a proportional, capped GC step here before returning to editor callbacks.
-      if collectgarbage("isrunning") then
+      if job.meta.source and collectgarbage("isrunning") then
         collectgarbage("step", math.min(4096, math.ceil(job.meta.source.size / 1024)))
       end
     end
@@ -205,6 +206,7 @@ function prepare(opts, selection)
   -- (missing output) invalidates naturally. Kept/total counts are stored
   -- too so the skip path can report the same message as a real run.
   -- -------------------------------------------------------------------
+  local brackets = Path.capture_brackets(scope.include)
   local fingerprint = vim.fn.sha256(vim.json.encode({
     -- Literal bracket ancestors in absolute glob includes changed in version 8.
     8,
@@ -213,9 +215,10 @@ function prepare(opts, selection)
     mode,
     scope.include,
     scope.exclude,
+    brackets or false,
     -- Renamed sources can require either operation in the same integration mode.
     renamed and (copy and "copy" or "filter") or nil,
-  }))
+  }, { sort_keys = true }))
   local out_dir = cache_dir(fingerprint)
   local meta_path = out_dir .. "/.scoper-meta.json"
   local source = Cdb.stamp(cc)
@@ -277,7 +280,8 @@ function prepare(opts, selection)
     {
       cc = cc,
       kind = copy and "copy" or "filter",
-      context = M.context_key(selection),
+      context = M.context_key(selection, brackets),
+      brackets = brackets,
       root = State.root(),
       scope = { include = scope.include, exclude = scope.exclude },
       out_dir = out_dir,
