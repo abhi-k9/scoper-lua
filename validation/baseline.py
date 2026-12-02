@@ -162,9 +162,10 @@ def run(args):
             summary[key] = {"median": statistics.median(values),
                             "p95": values[math.ceil(.95 * len(values)) - 1]}
         revision = {"candidate": sha, "working_tree_dirty": bool(dirty)} if args.candidate else {"reference": sha}
+        version = subprocess.check_output([nvim, "--version"], cwd=temp, env=env_for("version", "version"), text=True)
         return dict(**revision, platform=platform.platform(), machine=platform.machine(),
                     python=platform.python_version(),
-                    nvim=subprocess.check_output([nvim, "--version"], text=True).splitlines()[0],
+                    nvim=version.splitlines()[0],
                     rg=subprocess.check_output([rg, "--version"], text=True).splitlines()[0],
                     units=args.units, entries_per_database=args.units * 2,
                     retained_entries=len(expected), selected_bytes=databases[0].stat().st_size,

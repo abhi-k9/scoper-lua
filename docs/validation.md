@@ -1,6 +1,22 @@
 # Reference validation and performance
 
-## What ran
+## Extracted plugin review
+
+The same Linux x86-64 machine ran the shared-core branch at `1a74c8b` and the updated plugin at `3e82c35`, using Neovim 0.12.6 and ripgrep 15.2.0. Each revision ran 25 fresh editors on the 4,096-file fixture and seven on the 32,768-file fixture. Runs were sequential by revision. The fixtures include two compile commands per translation unit. Workloads with fewer duplicate paths or longer compiler arguments can produce different timings.
+
+| Median operation | 4,096 files before | 4,096 files after | 32,768 files before | 32,768 files after |
+|---|---:|---:|---:|---:|
+| Match every path, ms | 33.40 | 17.67 | 257.44 | 122.03 |
+| Cold synchronous prepare, ms | 128.91 | 46.13 | 1,291.27 | 476.23 |
+| Cold worker prepare, ms | 137.08 | 63.14 | 1,386.21 | 625.05 |
+| First warm prepare after a cold call, ms | 0.152 | 0.114 | 0.141 | 0.182 |
+| Parent peak RSS, MiB | 23.23 | 23.23 | 103.58 | 110.04 |
+
+The updated plugin produced one byte digest per fixture across synchronous, cached, worker and concurrent results. The branch previously produced 40 digests on the small fixture and 17 on the large one. All 20 concurrent writers succeeded for the updated plugin, and both source databases retained their original hashes in each run. The largest fixture used about 6.5 MiB more peak parent memory and its first warm cache hit took 0.041 ms longer. The JSON report includes p95 values, raw samples, tool versions and source revisions. [Before and after samples](../validation/linux-review.json)
+
+Run `python validation/baseline.py . --candidate --strict --runs 25 --pairs 8` for the small profile. Use `python validation/baseline.py . --candidate --strict --units 32768 --runs 7 --pairs 2` for the large profile. The historical measurements below characterize the original pinned implementation.
+
+## Historical reference runs
 
 Linux x86-64, kernel 6.18.57, glibc 2.41, four CPUs of cgroup quota, Python 3.12.14, upstream Neovim 0.12.6 release and ripgrep 15.2.0. The Neovim archive matched its release SHA-256. The source revision is `f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32`. Plenary resolved to `74b06c6c75e4eeb3108ec01852001636d85a932b`. The fixture driver itself uses the standard library and the reference plugin without Plenary or user configuration.
 
