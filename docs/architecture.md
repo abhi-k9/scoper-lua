@@ -2,6 +2,8 @@
 
 **Status:** proposed for review. **Decision:** extract one Lua 5.1/LuaJIT-compatible core. Load it directly in Neovim for synchronous snapshots, mutations and captured matchers. Package the same source with its own runtime as the `scoper` executable. Other editors use versioned subprocess commands. Move the existing expensive database worker to that executable once parity is established.
 
+The current implementation shares the matcher and path services. Cold database jobs still run in a headless Neovim worker. The remaining changes below are design proposals.
+
 ## Why this boundary
 
 The reference already has an unusually good split. `Scope.compile` produces a closure that Telescope, fzf-lua and Neo-tree call synchronously. It can classify a path that does not exist. On the recorded 4,096-path Linux fixture, a full captured batch took 32 ms median, a warm database preparation took 0.16 ms and launching an empty headless editor took 7.65 ms. In contrast, preparing 65,536 database entries took roughly 1.2 seconds. A subprocess is an appropriate unit for a complete search or cold database job. One subprocess per eligible row, redraw or cache probe would change the plugin's cost model. A list of known files also cannot answer the existing arbitrary-path API. [Measurements](validation.md)

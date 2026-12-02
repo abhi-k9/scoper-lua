@@ -42,6 +42,27 @@ describe("compilation database selection", function()
       }, {}).path
     )
   end)
+  it("probes each candidate once and discovers filesystem changes on the next lookup", function()
+    local first = root .. "/first.json"
+    local nested = put(root .. "/build/compile_commands.json")
+    local opts = { candidates = { first, "build" } }
+    local stat, probes = vim.uv.fs_stat, {}
+    vim.uv.fs_stat = function(path)
+      probes[#probes + 1] = path
+      return stat(path)
+    end
+    local ok, result = pcall(Database.resolve, root, opts, {})
+    vim.uv.fs_stat = stat
+    assert.is_true(ok)
+    assert.same({ first, root .. "/build", nested }, probes)
+    assert.equals(nested, result.path)
+
+    put(first)
+    assert.equals(first, Database.resolve(root, opts, {}).path)
+    vim.fn.delete(first)
+    assert.equals(nested, Database.resolve(root, opts, {}).path)
+  end)
+
   it("uses only the configured candidate list, including an empty list", function()
     put(root .. "/compile_commands.json")
     assert.is_nil(Database.resolve(root, { candidates = {} }, {}).path)

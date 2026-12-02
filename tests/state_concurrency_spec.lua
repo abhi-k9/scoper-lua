@@ -26,7 +26,8 @@ describe("Scoper cooperating state writers", function()
 
   after_each(function()
     for _, process in ipairs(processes) do
-      pcall(process.kill, process, 15)
+      if not process:is_closing() then process:kill(9) end
+      process:wait(2000)
     end
     vim.notify, vim.uv.fs_stat, Util.atomic_write = notify, stat, atomic
     vim.env.XDG_DATA_HOME = old_data
@@ -127,6 +128,9 @@ describe("Scoper cooperating state writers", function()
 
   it("does not silently lose edits when two native editors save simultaneously", function()
     local ready_a, ready_b, start = data .. "/a.ready", data .. "/b.ready", data .. "/start"
+    local directory = vim.fs.dirname(path)
+    vim.fn.mkdir(vim.fs.dirname(directory), "p")
+    assert.equals(0, vim.fn.writefile({ "blocked" }, directory))
     local first, second =
       child("write", ready_a, start, "first"), child("write", ready_b, start, "second")
     assert.is_true(
@@ -135,12 +139,18 @@ describe("Scoper cooperating state writers", function()
       end, 10),
       "editors did not reach the save barrier"
     )
-    vim.fn.writefile({ "start" }, start)
+    assert.same({ "blocked" }, vim.fn.readfile(directory))
+    assert(vim.uv.fs_unlink(directory))
+    assert.equals(0, vim.fn.writefile({ "start" }, start))
     local a, b = first:wait(15000), second:wait(15000)
     assert.equals(0, a.code, a.stderr)
     assert.equals(0, b.code, b.stderr)
     a, b = vim.json.decode(a.stdout), vim.json.decode(b.stdout)
+    assert.is_boolean(a.saved)
+    assert.is_boolean(b.saved)
     assert.is_not.equal(a.saved, b.saved)
+    assert.equals(not a.saved, a.unsaved)
+    assert.equals(not b.saved, b.unsaved)
     assert.same({ "first" }, a.include)
     assert.same({ "second" }, b.include)
     assert.same(a.saved and a.include or b.include, persisted().scopes.default.include)
@@ -161,11 +171,28 @@ describe("Scoper cooperating state writers", function()
   end)
 
   it("recovers a lock after its owning native editor exits during the write", function()
-    local result = child("crash"):wait(15000)
-    assert.equals(42, result.code, result.stderr)
+    State.add_paths("original")
+    local before = vim.fn.readfile(path, "b")
+    local ready, start = data .. "/owner.ready", data .. "/exit"
+    local owner = child("crash", ready, start)
+    assert.is_true(vim.wait(15000, function()
+      return stat(ready) ~= nil
+    end, 10))
+    local _, _, edit = State.add_paths("recovered")
+    assert.is_true(edit.applied)
+    assert.is_false(edit.persisted)
+    assert.is_true(State.snapshot().unsaved)
+    assert.same({ "original", "recovered" }, State.active_scope().include)
     assert.is_not_nil(stat(path .. ".lock"))
-    State.add_paths("recovered")
-    assert.same({ "recovered" }, persisted().scopes.default.include)
+    assert.same(before, vim.fn.readfile(path, "b"))
+
+    assert.equals(0, vim.fn.writefile({ "exit" }, start))
+    local result = owner:wait(15000)
+    assert.equals(42, result.code, result.stderr)
+    assert.same(before, vim.fn.readfile(path, "b"))
+    assert.is_not_nil(stat(path .. ".lock"))
+    assert.is_true(State.save())
+    assert.same({ "original", "recovered" }, persisted().scopes.default.include)
     assert.is_nil(stat(path .. ".lock"))
   end)
 

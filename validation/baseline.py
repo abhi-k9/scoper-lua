@@ -54,18 +54,20 @@ def digest(path):
 def run(args):
     checkout = args.checkout.resolve()
     sha = subprocess.check_output(["git", "-C", checkout, "rev-parse", "HEAD"], text=True).strip()
-    if sha != REFERENCE:
-        raise ValueError(f"expected {REFERENCE}, found {sha}")
-    dirty = subprocess.check_output(["git", "-C", checkout, "status", "--porcelain", "--", "scoper.nvim"])
-    if dirty:
-        raise ValueError("reference plugin has working-tree changes")
+    plugin = checkout if args.candidate else checkout / "scoper.nvim"
+    source_paths = ["lua", "plugin"] if args.candidate else ["scoper.nvim"]
+    dirty = subprocess.check_output(["git", "-C", checkout, "status", "--porcelain", "--", *source_paths])
+    if not args.candidate and (sha != REFERENCE or dirty):
+        raise ValueError(f"baseline requires a clean reference plugin at {REFERENCE}, found {sha}")
+    if not (plugin / "lua" / "scoper" / "init.lua").is_file():
+        raise ValueError(f"missing Scoper plugin in {plugin}")
     nvim = shutil.which(args.nvim)
     rg = shutil.which("rg")
     if not nvim or not rg:
         raise ValueError("expected nvim and rg on PATH, or use --nvim PATH")
     base = [nvim, "--headless", "--noplugin", "-i", "NONE", "-u", "NONE"]
     with TemporaryDirectory(prefix="scoper baseline ") as folder:
-        temp = Path(folder)
+        temp = Path(folder).resolve()
         project = temp / "cpp project"
         expected = fixture(project, args.units)
         databases = sorted(project.glob("cmake-build-*/compile_commands.json"))
@@ -76,34 +78,38 @@ def run(args):
             for kind in ("cache", "config", "data", "state"):
                 env[f"XDG_{kind.upper()}_HOME"] = str(temp / (cache if kind == "cache" else instance) / kind)
             env["NVIM_APPNAME"] = "nvim"
+            env["NVIM_LOG_FILE"] = str(temp / (instance + ".log"))
             env.pop("NVIM", None)
             env.pop("RIPGREP_CONFIG_PATH", None)
             return env
 
         def probe(instance, cache, sharing="solo"):
             done = subprocess.run(
-                base + ["-l", str(PROBE), str(checkout / "scoper.nvim"), str(project), str(args.units), sharing],
+                base + ["-l", str(PROBE), str(plugin), str(project), str(args.units), sharing],
                 cwd=temp, env=env_for(instance, cache), capture_output=True, text=True, timeout=120,
             )
             if done.returncode:
                 raise RuntimeError(done.stderr)
             result = json.loads(done.stdout)
-            for key in ("output", "worker_output", "warm_output"):
-                output = Path(result[key]).resolve()
+            outputs = {Path(result[key]).resolve() for key in ("output", "worker_output", "warm_output")}
+            digests = set()
+            for output in outputs:
                 output.relative_to((temp / cache / "cache").resolve())
-                if json.loads(output.read_bytes()) != expected:
+                content = output.read_bytes()
+                digests.add(hashlib.sha256(content).hexdigest())
+                if json.loads(content) != expected:
                     raise ValueError(f"{key} differs in value, order, duplicates, or cardinality")
-            return result
+            return result, digests
 
-        rows, digests = [], []
+        rows, digests = [], set()
         for i in range(args.runs):
             start = time.perf_counter_ns()
             env = env_for(f"run{i}", f"cache{i}")
             subprocess.run(base + ["-c", "qa!"], cwd=temp, env=env, check=True, timeout=15)
             startup = (time.perf_counter_ns() - start) / 1e6
-            result = probe(f"run{i}", f"cache{i}")
+            result, output_digests = probe(f"run{i}", f"cache{i}")
             row = result["metrics"]
-            digests.append(digest(Path(result["output"])))
+            digests.update(output_digests)
             if "linux_peak_kib" in result:
                 row["process_peak_kib"] = result["linux_peak_kib"]
             row["empty_nvim_process_ms"] = startup
@@ -134,7 +140,8 @@ def run(args):
                 futures = [pool.submit(probe, f"writer{pair}-{i}", cache, "shared") for i in range(2)]
                 for future in futures:
                     try:
-                        future.result()
+                        _, output_digests = future.result()
+                        digests.update(output_digests)
                         successful_writers += 1
                     except RuntimeError as error:
                         # The pinned implementation can reject an otherwise valid cold
@@ -154,13 +161,14 @@ def run(args):
             values = sorted(r[key] for r in rows)
             summary[key] = {"median": statistics.median(values),
                             "p95": values[math.ceil(.95 * len(values)) - 1]}
-        return dict(reference=sha, platform=platform.platform(), machine=platform.machine(),
+        revision = {"candidate": sha, "working_tree_dirty": bool(dirty)} if args.candidate else {"reference": sha}
+        return dict(**revision, platform=platform.platform(), machine=platform.machine(),
                     python=platform.python_version(),
                     nvim=subprocess.check_output([nvim, "--version"], text=True).splitlines()[0],
                     rg=subprocess.check_output([rg, "--version"], text=True).splitlines()[0],
                     units=args.units, entries_per_database=args.units * 2,
                     retained_entries=len(expected), selected_bytes=databases[0].stat().st_size,
-                    runs=args.runs, distinct_cold_output_digests=len(set(digests)),
+                    runs=args.runs, distinct_cold_output_digests=len(digests),
                     concurrent_pairs=args.pairs, successful_writers=successful_writers,
                     cold_mkdir_failures=directory_races, concurrent_cache_readback="passed",
                     source_sha256_unchanged=True,
@@ -169,7 +177,8 @@ def run(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkout", type=Path, help="clean reference nvim-config checkout")
+    parser.add_argument("checkout", type=Path, help="reference nvim-config checkout, or plugin root with --candidate")
+    parser.add_argument("--candidate", action="store_true", help="exercise the extracted plugin working tree")
     parser.add_argument("--nvim", default="nvim")
     parser.add_argument("--units", type=int, default=4096)
     parser.add_argument("--runs", type=int, default=15)

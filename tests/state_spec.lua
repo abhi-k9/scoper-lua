@@ -8,6 +8,7 @@
 -- in-memory state between tests via M.state = fresh — without that,
 -- test order would matter.
 
+local Files = dofile("tests/fixtures/files.lua")
 local Path = require("scoper.path")
 
 local function tmpdir()
@@ -326,11 +327,7 @@ describe("scoper.state", function()
       -- Write a valid file first so we learn the real store path, then
       -- overwrite it with a hostile-but-parseable document.
       State.save()
-      local path
-      for _, f in ipairs(vim.fn.globpath(data_root, "**/*.json", false, true)) do
-        path = f
-      end
-      assert.is_not_nil(path)
+      local path = Files.state_file()
       vim.fn.writefile({
         vim.json.encode({
           active = vim.NIL,
@@ -356,22 +353,22 @@ describe("scoper.state", function()
 
     it("keeps a corrupt state file as a backup before starting over", function()
       State.save()
-      local path = vim.fn.globpath(data_root, "**/*.json", false, true)[1]
+      local path = Files.state_file()
       vim.fn.writefile({ "{ not json" }, path)
       State.load()
       assert.equals("default", State.active_name())
-      local backups = vim.fn.glob(path .. ".corrupt-*", false, true)
+      local backups = Files.backups(path)
       assert.equals(1, #backups)
       assert.are.same({ "{ not json" }, vim.fn.readfile(backups[1]))
       -- a second corrupt version in the same second gets its own backup
       vim.fn.writefile({ "{ also not json" }, path)
       State.load()
-      assert.equals(2, #vim.fn.glob(path .. ".corrupt-*", false, true))
+      assert.equals(2, #Files.backups(path))
     end)
 
     it("drops scope names and list items a hand-edited file shouldn't hold", function()
       State.save()
-      local path = vim.fn.globpath(data_root, "**/*.json", false, true)[1]
+      local path = Files.state_file()
       vim.fn.writefile({
         vim.json.encode({
           active = "..",
@@ -526,7 +523,7 @@ describe("scoper.state with two instances on one project", function()
     State.add_paths("mine")
     -- Another Neovim instance adds a path and saves (simulated by editing
     -- the shared file, with a newer mtime).
-    local file = vim.fn.glob(data_root .. "/**/scoper/*.json", false, true)[1]
+    local file = Files.state_file()
     local other = vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
     table.insert(other.scopes[other.active].include, "theirs")
     vim.wait(20) -- make sure the mtime differs
@@ -546,7 +543,7 @@ describe("scoper.state with two instances on one project", function()
     local other = require("scoper.state")
     other.load()
     other.set_enabled(true)
-    local file = vim.fn.glob(data_root .. "/**/scoper/*.json", false, true)[1]
+    local file = Files.state_file()
     vim.uv.fs_utime(file, os.time() + 5, os.time() + 5)
     assert.is_false(State.is_enabled()) -- stale memory in the first instance
 

@@ -177,14 +177,17 @@ cmd("ScoperDatabase", function(args)
   if args.bang then
     require("scoper").select_database(nil)
   elseif args.args ~= "" then
-    require("scoper").select_database(args.args)
+    -- Custom completion receives the raw Ex argument. Preserve native filename expansion.
+    require("scoper").select_database(vim.fn.expandcmd(args.args, { errmsg = true }))
   else
     require("scoper").show()
   end
 end, {
   nargs = "?",
   bang = true,
-  complete = "file",
+  complete = function(lead)
+    return require("scoper.ui").complete_path(lead, "file", vim.fn.fnameescape)
+  end,
   desc = "Select compilation database independently of scope; ! clears selection",
 })
 

@@ -239,9 +239,9 @@ end
 
 -- Native completion expands wildcards synchronously. Only enumerate literal
 -- prefixes, relative to the same project root used when committing the input.
-function M.complete_path(lead, kind)
+function M.complete_path(lead, kind, escape)
   local Path = require("scoper.path")
-  if Path.is_glob(lead) or lead:find("`", 1, true) then return {} end
+  if Path.has_glob_syntax(lead) or lead:find("`", 1, true) then return {} end
   local root = require("scoper.state").root()
   local prefix
   if Path.key(root) ~= Path.key(vim.fn.getcwd()) then
@@ -264,6 +264,7 @@ function M.complete_path(lead, kind)
         path = path:sub(#prefix + 1)
       end
     end
+    if escape then return escape(path) end
     return (path:gsub("%s", "\\%0"))
   end, vim.fn.getcompletion(lead, kind, true))
 end

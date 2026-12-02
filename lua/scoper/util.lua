@@ -78,6 +78,25 @@ function M.cwd_hash(normalized_cwd)
   return vim.fn.sha256(normalized_cwd):sub(1, 16)
 end
 
+-- Create missing ancestors. A concurrent worker may create any component
+-- between our attempts, so accept EEXIST only for an actual directory.
+function M.ensure_directory(path)
+  local ok, err, code = vim.uv.fs_mkdir(path, 511)
+  if code == "ENOENT" then
+    local parent = vim.fs.dirname(path)
+    if parent and parent ~= path then
+      local made, parent_err = M.ensure_directory(parent)
+      if not made then return nil, parent_err end
+      ok, err, code = vim.uv.fs_mkdir(path, 511)
+    end
+  end
+  if code == "EEXIST" then
+    local stat = vim.uv.fs_stat(path)
+    if stat and stat.type == "directory" then return true end
+  end
+  return ok, err
+end
+
 -- ---------------------------------------------------------------------------
 -- Atomic file write: write to a PID-suffixed temp file in the same
 -- directory, then rename over the target. rename(2) within one

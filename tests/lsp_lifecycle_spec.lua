@@ -35,19 +35,23 @@ describe("Scoper LSP setup lifecycle", function()
     end
   end)
 
-  local function flush()
-    -- Give the actual 500 ms debounce enough time to fire if still active.
-    vim.wait(600, function()
-      return false
-    end, 10)
+  local function drain_scheduled()
+    local drained = false
+    vim.schedule(function()
+      drained = true
+    end)
+    assert.is_true(vim.wait(2000, function()
+      return drained
+    end, 5))
   end
 
   it("cancels a pending debounce when integration is disabled", function()
     Scoper.setup({ lsp = { clangd = true } })
     State.add_paths("src")
-    assert.is_not_nil(LSP._timer)
+    local timer = assert(LSP._timer)
     Scoper.setup({ lsp = { clangd = false } })
-    flush()
+    assert.is_true(timer:is_closing())
+    drain_scheduled()
     assert.equals(0, calls)
     assert.is_nil(LSP._timer)
   end)
@@ -56,7 +60,8 @@ describe("Scoper LSP setup lifecycle", function()
     Scoper.setup({ lsp = { clangd = true } })
     Scoper.setup({ lsp = { clangd = false } })
     State.add_paths("src")
-    flush()
+    drain_scheduled()
+    assert.is_nil(LSP._timer)
     assert.equals(0, calls)
   end)
 
@@ -65,15 +70,25 @@ describe("Scoper LSP setup lifecycle", function()
     Scoper.setup({ lsp = { clangd = false } })
     Scoper.setup({ lsp = { clangd = true } })
     State.add_paths("src")
+    local first = assert(LSP._timer)
     State.add_excludes("generated")
-    flush()
+    assert.is_true(first:is_closing())
+    assert.equals(
+      1,
+      #vim.api.nvim_get_autocmds({ group = "scoper_lsp_auto", pattern = "ScoperChanged" })
+    )
+    assert.is_true(vim.wait(2000, function()
+      return calls > 0
+    end, 10))
+    assert.is_nil(LSP._timer)
     assert.equals(1, calls)
   end)
 
   it("does not schedule an old listener from setup's state load", function()
     Scoper.setup({ lsp = { clangd = true } })
     Scoper.setup({ lsp = { clangd = true } })
-    flush()
+    drain_scheduled()
+    assert.is_nil(LSP._timer)
     assert.equals(0, calls)
   end)
 
@@ -87,10 +102,12 @@ describe("Scoper LSP setup lifecycle", function()
     Scoper.setup({ lsp = { clangd = true } })
     -- apply_initial's vim.schedule callback has not run yet.
     Scoper.setup({ lsp = { clangd = false } })
-    vim.wait(20, function()
-      return false
-    end, 1)
+    drain_scheduled()
     assert.equals(0, calls)
+    -- The same project must request a refresh when its generation remains active.
+    Scoper.setup({ lsp = { clangd = true } })
+    drain_scheduled()
+    assert.equals(1, calls)
   end)
 
   it("ignores an old queued debounce without losing the replacement timer", function()

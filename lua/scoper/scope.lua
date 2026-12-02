@@ -3,30 +3,55 @@ local Path = require("scoper.path")
 local Platform = require("scoper.platform")
 local M = {}
 
-function M.compile(scope, cwd)
+function M.valid_name(name)
+  return type(name) == "string"
+    and name:match("^[%w_%-%.]+$") ~= nil
+    and name ~= "."
+    and name ~= ".."
+end
+
+function M.fallback_name(scopes)
+  if scopes.default then return "default" end
+  local first
+  for name in pairs(scopes) do
+    if not first or name < first then first = name end
+  end
+  return first
+end
+
+-- Only the include expression supplies glob syntax. Its project directory
+-- may itself contain brackets, so keep the literal ancestor out of the glob.
+local function include_region(entry, root)
+  if not Path.has_glob_syntax(entry) then return Path.absolute(entry, root) end
+  local pattern = Path.normalize(entry)
+  local first = Path.first_glob(pattern)
+  if not first then return Path.absolute(pattern, root) end
+  local prefix = pattern:sub(1, first - 1):match("^.*/")
+    or (Path.is_windows and pattern:match("^%a:"))
+    or ""
+  return Path.absolute(prefix == "" and "." or prefix, root), pattern:sub(#prefix + 1)
+end
+
+function M.compile(scope, cwd, already_absolute)
   cwd = Path.normalize(cwd)
+  local includes = scope.include or {}
   local aliases = {}
   local function canonical(path)
     return Path.expand_short(path, aliases)
   end
   local cwd_key = Path.fold(canonical(cwd))
   local dirs, globs, excludes = {}, {}, {}
-  for _, entry in ipairs(scope.include) do
-    local absolute = canonical(Path.absolute(entry, cwd))
-    table.insert(dirs, Path.key(absolute))
-    local first = absolute:find("[%*%?%[{]")
-    if first then
-      -- Excludes of an outside glob are relative to its deepest complete
-      -- literal ancestor. For /build/lib*/**/*.c that is /build, whereas
-      -- /build/lib/**/*.c starts at /build/lib. Retain the slash for roots.
-      local ancestor = absolute:sub(1, first - 1):match("^(.*)/")
-      table.insert(
-        globs,
-        { matcher = Path.absolute_glob(absolute), root = Path.key((ancestor or "") .. "/") }
-      )
+  for _, entry in ipairs(includes) do
+    local region, pattern = include_region(entry, cwd)
+    if pattern then
+      local base = Path.fold(canonical(region))
+      local prefix = base:sub(-1) == "/" and base or base .. "/"
+      globs[#globs + 1] = { matcher = Path.absolute_glob(pattern), prefix = prefix }
+    else
+      dirs[#dirs + 1] = Path.fold(canonical(region))
     end
   end
-  for _, pat in ipairs(scope.exclude) do
+  for _, pat in ipairs(scope.exclude or {}) do
     if Path.is_absolute(pat) then pat = canonical(pat) end
     local m = Path.exclude_matcher(pat)
     if m then table.insert(excludes, m) end
@@ -39,7 +64,7 @@ function M.compile(scope, cwd)
     return key:sub(#base + (base:sub(-1) == "/" and 1 or 2))
   end
 
-  local unrestricted_includes = #scope.include == 0
+  local unrestricted_includes = #includes == 0
   local function allowed(key, rel)
     for _, ex in ipairs(excludes) do
       if ex(key, rel) then return false end
@@ -47,9 +72,8 @@ function M.compile(scope, cwd)
     return true
   end
 
-  return function(path)
-    local abs = canonical(Path.absolute(path, cwd))
-    local key = Path.fold(abs)
+  local function match_absolute(path)
+    local key = Path.fold(canonical(path))
     local project_rel = rel_to(key, cwd_key)
     if unrestricted_includes then return allowed(key, project_rel or key) end
 
@@ -60,19 +84,29 @@ function M.compile(scope, cwd)
       if Path.key_under(key, d) then
         if #excludes == 0 then return true end
         if project_rel then return allowed(key, project_rel) end
-        if not allowed(key, rel_to(key, d)) then return false end
+        -- An individual external file has its own name relative to its parent.
+        local rel = key == d and d:match("[^/]+$") or rel_to(key, d)
+        if not allowed(key, rel) then return false end
         included = true
       end
     end
     for _, g in ipairs(globs) do
-      if g.matcher and g.matcher:match(key) ~= nil then
-        if #excludes == 0 then return true end
-        if project_rel then return allowed(key, project_rel) end
-        if not allowed(key, rel_to(key, g.root) or key) then return false end
-        included = true
+      if g.matcher and key:sub(1, #g.prefix) == g.prefix then
+        local rel = key:sub(#g.prefix + 1)
+        if g.matcher:match(rel) ~= nil then
+          if #excludes == 0 then return true end
+          if project_rel then return allowed(key, project_rel) end
+          if not allowed(key, rel == "" and "." or rel) then return false end
+          included = true
+        end
       end
     end
     return included
+  end
+
+  if already_absolute then return match_absolute end
+  return function(path)
+    return match_absolute(Path.absolute(path, cwd))
   end
 end
 
@@ -95,10 +129,7 @@ function M.excluded_directory_matcher(scope, root, enabled)
   local root_key = key(root)
   local regions, seen = {}, {}
   for _, entry in ipairs(scope.include or {}) do
-    local absolute = Path.absolute(entry, root)
-    local first = absolute:find("[%*%?%[{]")
-    if first then absolute = (absolute:sub(1, first - 1):match("^(.*)/") or "") .. "/" end
-    local region = key(absolute)
+    local region = key(include_region(entry, root))
     if not seen[region] then
       regions[#regions + 1], seen[region] = region, true
     end
@@ -153,8 +184,9 @@ end
 -- Search roots never require scanning a whole filesystem to expand a glob.
 -- The exact matcher is normative; adapters must not broaden these results.
 function M.query(scope, root, enabled)
-  scope = Platform.copy(scope or { include = {}, exclude = {} })
-  if enabled == false or (#(scope.include or {}) == 0 and #(scope.exclude or {}) == 0) then
+  scope = scope or {}
+  local includes = scope.include or {}
+  if enabled == false or (#includes == 0 and #(scope.exclude or {}) == 0) then
     return {
       roots = nil,
       restricted = false,
@@ -167,25 +199,16 @@ function M.query(scope, root, enabled)
   local matches = M.compile(scope, root)
   local roots, missing, seen = {}, {}, {}
   -- Empty includes admit every path; searches still start at the project root.
-  local search_entries = #scope.include == 0 and { "." } or scope.include
+  local search_entries = #includes == 0 and { "." } or includes
   for _, entry in ipairs(search_entries) do
-    local path = Path.absolute(entry, root)
-    if Path.is_glob(entry) then
-      local first = path:find("[%*%?%[{]")
-      local literal = first and path:sub(1, first - 1) or path
-      path = literal:match("^(.*)/") or root
-      if path == "" then path = "/" end
-      if path:match("^%a:$") then path = path .. "/" end
+    local path = include_region(entry, root)
+    local key = Path.fold(path)
+    if seen[key] == nil then
+      local stat = Platform.uv.fs_stat(path)
+      seen[key] = stat ~= nil and (stat.type == "directory" or stat.type == "file")
+      if seen[key] then roots[#roots + 1] = path end
     end
-    local stat = Platform.uv.fs_stat(path)
-    if stat and (stat.type == "directory" or stat.type == "file") then
-      local key = Path.key(path)
-      if not seen[key] then
-        roots[#roots + 1], seen[key] = path, true
-      end
-    else
-      missing[#missing + 1] = entry
-    end
+    if not seen[key] then missing[#missing + 1] = entry end
   end
   return {
     roots = roots,

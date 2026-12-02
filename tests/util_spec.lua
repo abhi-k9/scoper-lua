@@ -118,3 +118,20 @@ describe("scoper.util.atomic_write", function()
     assert.is_truthy(err:find("write failed", 1, true))
   end)
 end)
+
+describe("scoper.util.ensure_directory", function()
+  it("accepts directory components won by a concurrent creator", function()
+    local root = vim.fn.tempname()
+    local target = root .. "/objects/digest"
+    local mkdir = vim.uv.fs_mkdir
+    vim.uv.fs_mkdir = function(path, mode)
+      mkdir(path, mode) -- A competing publisher attempts this component first.
+      return mkdir(path, mode)
+    end
+    local ok, made, err = pcall(require("scoper.util").ensure_directory, target)
+    vim.uv.fs_mkdir = mkdir
+    vim.fn.delete(root, "rf")
+    assert.is_true(ok, tostring(made))
+    assert.is_true(made, err)
+  end)
+end)

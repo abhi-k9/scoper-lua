@@ -21,6 +21,7 @@ def build(runtime, output):
         shutil.copytree(ROOT / "cli", stage / "cli")
         (stage / "cli" / "main.lua").rename(stage / "main.lua")
         shutil.copytree(ROOT / "licenses", stage / "licenses")
+        shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
         (stage / "scoper").mkdir()
         for module in SHARED:
             filename = module + ".lua"

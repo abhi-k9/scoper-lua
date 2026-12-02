@@ -23,7 +23,6 @@
 local State = require("scoper.state")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
-local Scope = require("scoper.scope")
 
 local M = {}
 
@@ -43,7 +42,7 @@ local function get_context()
     return nil
   end
   local cwd = State.root()
-  local query = Scope.query(scope, cwd, State.is_enabled())
+  local query = State.query()
   if query.restricted and #query.roots == 0 then
     vim.notify(
       ("Scoper: scope %q has no existing search roots. Use :ScoperAdd first."):format(
@@ -104,6 +103,33 @@ function M._anchor_excludes(excludes, dirs, cwd)
   return out, #roots > 1
 end
 
+-- Query roots are already resolved. Keep them literal, including bracket
+-- characters. Like Scope.compile, use the project's exclusion base inside
+-- cwd and each admitting root's exclusion base for external results.
+local function find_row_visible(ctx)
+  local aliases = {}
+  local function key(path)
+    return Path.fold(Path.expand_short(path, aliases))
+  end
+  local project = key(ctx.cwd)
+  local roots = vim.tbl_map(key, ctx.dirs or { ctx.cwd })
+  local is_git = Path.exclude_matcher(".git")
+  return function(path)
+    local absolute = key(Path.absolute(path, ctx.cwd))
+    local inside_project = Path.key_under(absolute, project)
+    local admitted = false
+    for _, root in ipairs(roots) do
+      if Path.key_under(absolute, root) then
+        if inside_project then return not is_git(absolute, Path.relative(absolute, project)) end
+        local rel = absolute == root and vim.fs.basename(root) or Path.relative(absolute, root)
+        if is_git(absolute, rel) then return false end
+        admitted = true
+      end
+    end
+    return admitted
+  end
+end
+
 -- Telescope entry_maker is a public filtering hook: returning nil discards
 -- an entry. Wrap the normal/configured maker after it has parsed the filename,
 -- so every supported glob uses State's matcher without a lossy translation.
@@ -111,17 +137,17 @@ end
 -- or global project changes while a picker is open.
 function M._telescope_entry_maker(ctx, factory, opts, hide_git)
   local make = opts.entry_maker
+  local custom = make or opts.entry_index
   local in_scope = ctx.in_scope or State.matcher(ctx.cwd)
-  local outside_git = hide_git
-    and State.build_matcher({
-      include = ctx.dirs or { ctx.cwd },
-      exclude = { ".git" },
-    }, ctx.cwd)
+  local outside_git = hide_git and find_row_visible(ctx)
   return function(line)
     if not make then make = factory(opts) end
     local entry = make(line)
     if not entry then return nil end
-    local path = entry.path or entry.filename or (hide_git and entry.value)
+    -- Default makers parse filename relative to the captured project. Reading
+    -- their lazy path probes the filesystem even for rows we discard. Custom
+    -- makers and index overrides can intentionally supply a different path.
+    local path = (custom and entry.path) or entry.filename or (hide_git and entry.value)
     if type(path) ~= "string" or path == "" then return nil end
     if not in_scope(path) or outside_git and not outside_git(path) then return nil end
     return entry
@@ -188,17 +214,9 @@ local function attach_show_path_mapping(prompt_bufnr, map)
     local entry = action_state.get_selected_entry()
     if not entry then return end
     local p = entry.path or entry.filename or entry.value
-    if not p then return end
-    -- Make it absolute against telescope's cwd for unambiguous display.
-    local is_abs = p:match("^/") or p:match("^[A-Za-z]:[/\\]")
-    if not is_abs then
-      local cwd = (action_state.get_current_picker(prompt_bufnr) or {}).cwd or vim.uv.cwd()
-      p = vim.fs.joinpath(cwd, p)
-    end
-    p = Path.normalize(p)
-    -- Telescope doesn't re-render the prompt title by itself: it shows
-    -- this path until the next <M-p> or until the picker closes.
+    if type(p) ~= "string" then return end
     local picker = action_state.get_current_picker(prompt_bufnr)
+    p = Path.absolute(p, picker and picker.cwd or Path.cwd())
     if picker and picker.prompt_border and picker.prompt_border.change_title then
       picker.prompt_border:change_title(p)
     else
@@ -331,15 +349,34 @@ local function search_excludes(ctx, cwd)
   return ctx.excludes
 end
 
+-- fzf-lua expands cwd during setup and resume. Run from a literal ancestor
+-- when a component has expand() syntax. Pass the actual roots as quoted
+-- operands and keep the captured matcher for project-relative exclusions.
+local function fzf_roots(ctx)
+  local cwd = ctx.cwd or State.root()
+  local base = cwd
+  while base:find("[$*`?%[{]") do
+    local parent = vim.fs.dirname(base)
+    if not parent or parent == base then return nil end
+    base = parent
+  end
+  return base, base ~= cwd and (ctx.dirs or { cwd }) or nil
+end
+
+local function quoted_roots(roots, escape)
+  return table.concat(vim.tbl_map(escape, roots), " ")
+end
+
 -- fzf-lua files() options for `ctx`. ripgrep lists the files when it is
 -- installed (fzf-lua would pick fd first; fd can't match excludes
 -- case-insensitively), with the search dirs appended to the command the
 -- way fzf-lua appends `search_paths`: relative to the project root and quoted.
 -- `.git` is excluded explicitly because hidden files are listed.
 function M._fzf_files_opts(ctx, escape)
-  local cwd = ctx.cwd or State.root()
+  local cwd, literal_roots = fzf_roots(ctx)
+  if not cwd then return nil end
   local opts = { prompt = ("Find [%s]> "):format(ctx.name), cwd = cwd }
-  local excludes = vim.list_extend({ ".git" }, search_excludes(ctx, cwd))
+  local excludes = vim.list_extend({ ".git" }, literal_roots and {} or search_excludes(ctx, cwd))
   local follow = follow_links() and " --follow" or ""
   if vim.fn.executable("rg") == 1 then
     local parts = { "rg --files --color=never --hidden" .. follow .. rg_case_flag() }
@@ -348,9 +385,13 @@ function M._fzf_files_opts(ctx, escape)
     end
     -- Quoting protects shell syntax; -- protects directory names that rg
     -- would otherwise parse as options (for example an include named -U).
-    if ctx.dirs and #ctx.dirs > 0 then table.insert(parts, "--") end
-    for _, d in ipairs(ctx.dirs or {}) do
-      table.insert(parts, escape(Path.relative(d, cwd)))
+    if literal_roots then
+      table.insert(parts, "-- " .. quoted_roots(literal_roots, escape))
+    elseif ctx.dirs and #ctx.dirs > 0 then
+      table.insert(parts, "--")
+      for _, d in ipairs(ctx.dirs) do
+        table.insert(parts, escape(Path.relative(d, cwd)))
+      end
     end
     opts.cmd = table.concat(parts, " ")
     return exact_fzf(opts, ctx, false)
@@ -361,6 +402,16 @@ function M._fzf_files_opts(ctx, escape)
   local parts = { "--color=never --type f --type l --hidden" .. follow }
   for _, ex in ipairs(excludes) do
     table.insert(parts, "--exclude " .. escape(ex))
+  end
+  if literal_roots then
+    local fd = vim.fn.executable("fdfind") == 1 and "fdfind" or "fd"
+    if vim.fn.executable(fd) == 0 then return nil end
+    opts.cmd = fd
+      .. " "
+      .. table.concat(parts, " ")
+      .. " -- . "
+      .. quoted_roots(literal_roots, escape)
+    return exact_fzf(opts, ctx, false)
   end
   opts.fd_opts = table.concat(parts, " ")
   opts.search_paths = ctx.dirs
@@ -387,8 +438,11 @@ function M.find()
   -- To force the telescope backend instead, set
   -- `vim.g.scoper_picker = "telescope"`.
   if not files_without_rg and Util.prefer_fzf() then
-    require("fzf-lua").files(M._fzf_files_opts(ctx, require("fzf-lua.libuv").shellescape))
-    return
+    local opts = M._fzf_files_opts(ctx, require("fzf-lua.libuv").shellescape)
+    if opts then
+      require("fzf-lua").files(opts)
+      return
+    end
   end
 
   if not files_without_rg and has("telescope.builtin") then
@@ -413,20 +467,55 @@ function M.find()
   -- recursive, see M._find_path), then the first match that is in scope.
   -- The search path is passed to findfile() rather than set in 'path', so
   -- a prompt left open or cancelled can't leave the option changed.
+  local source = vim.api.nvim_get_current_win()
   vim.ui.input({ prompt = ("Find [%s] file: "):format(ctx.name) }, function(name)
-    if not name or name == "" then return end
-    local file, found = M._find_in_scope(ctx, name)
-    if not file then
-      vim.notify(
-        found > 0 and ("Scoper: %q only matches excluded files in scope %q"):format(name, ctx.name)
-          or ("Scoper: no file %q in scope %q"):format(name, ctx.name),
-        vim.log.levels.WARN
-      )
-      return
-    end
-    local ok, err = pcall(vim.cmd.edit, vim.fn.fnameescape(file))
+    if not name or name == "" or not vim.api.nvim_win_is_valid(source) then return end
+    local ok, err = pcall(vim.api.nvim_win_call, source, function()
+      local file, found = M._find_in_scope(ctx, name)
+      if not file then
+        vim.notify(
+          found > 0
+              and ("Scoper: %q only matches excluded files in scope %q"):format(name, ctx.name)
+            or ("Scoper: no file %q in scope %q"):format(name, ctx.name),
+          vim.log.levels.WARN
+        )
+        return
+      end
+      vim.cmd.edit(vim.fn.fnameescape(file))
+    end)
     if not ok then vim.notify(tostring(err), vim.log.levels.ERROR) end
   end)
+end
+
+local function literal_glob_path(path)
+  if not Path.is_windows then return vim.fn.fnameescape(path) end
+  -- In a Windows glob a backslash may be a directory separator. Character
+  -- classes quote literal metacharacters without changing the path components.
+  return (path:gsub("\\", "/"):gsub("[$%[%]*?{}`]", "[%0]"))
+end
+
+-- findfile() expands environment variables in its directory list, even when
+-- the caller escapes the dollar sign. For literal-dollar roots, glob() can
+-- quote the directory and the requested filename separately from the **.
+local function native_matches(name, dirs)
+  if not vim.iter(dirs):any(function(dir)
+    return dir:find("$", 1, true)
+  end) then
+    return vim.fn.findfile(name, M._find_path(dirs), -1)
+  end
+  local matches = {}
+  local suffixes = vim.list_extend({ "" }, vim.opt_local.suffixesadd:get())
+  for _, dir in ipairs(dirs) do
+    for _, suffix in ipairs(suffixes) do
+      local pattern = literal_glob_path(name .. suffix)
+      if not Path.is_absolute(name) then pattern = literal_glob_path(dir) .. "/**/" .. pattern end
+      for _, file in ipairs(vim.fn.glob(pattern, true, true)) do
+        if vim.fn.filereadable(file) == 1 then table.insert(matches, file) end
+      end
+    end
+    if Path.is_absolute(name) then break end
+  end
+  return matches
 end
 
 -- The plain-vim :ScoperFind lookup: the absolute path of the first file
@@ -447,7 +536,7 @@ function M._find_in_scope(ctx, name)
     end
   end
   if #dirs > 0 then
-    for _, file in ipairs(vim.fn.findfile(name, M._find_path(dirs), -1)) do
+    for _, file in ipairs(native_matches(name, dirs)) do
       local key = Path.key(Path.absolute(file, ctx.cwd))
       if not seen[key] then
         found[#found + 1], seen[key] = file, true
@@ -471,19 +560,22 @@ end
 -- with "-" (`-Wall`) is then still a pattern, not a flag. Use the loaded
 -- project root for cwd, just as M.find does.
 function M._fzf_grep_opts(ctx, query, escape)
-  local cwd = ctx.cwd or State.root()
+  local cwd, literal_roots = fzf_roots(ctx)
+  if not cwd then return nil end
   local parts = {
     "--column --line-number --no-heading --color=always --smart-case --max-columns=4096"
       .. rg_case_flag(),
   }
-  for _, ex in ipairs(M._rg_globs(search_excludes(ctx, cwd), ctx.dirs, cwd)) do
+  for _, ex in ipairs(M._rg_globs(literal_roots and {} or search_excludes(ctx, cwd), ctx.dirs, cwd)) do
     table.insert(parts, M._rg_exclude(ex, escape))
   end
+  if literal_roots then table.insert(parts, "--with-filename") end
   table.insert(parts, "-e")
   return exact_fzf({
     prompt = ("Grep [%s]> "):format(ctx.name),
     cwd = cwd,
     search_paths = ctx.dirs,
+    filespec = literal_roots and ("-- " .. quoted_roots(literal_roots, escape)) or nil,
     query = query or "",
     rg_opts = table.concat(parts, " "),
   }, ctx, true)
@@ -506,10 +598,11 @@ function M.grep(initial_query)
   if not ctx then return end
 
   if Util.prefer_fzf() then
-    require("fzf-lua").live_grep(
-      M._fzf_grep_opts(ctx, initial_query, require("fzf-lua.libuv").shellescape)
-    )
-    return
+    local opts = M._fzf_grep_opts(ctx, initial_query, require("fzf-lua.libuv").shellescape)
+    if opts then
+      require("fzf-lua").live_grep(opts)
+      return
+    end
   end
 
   if has("telescope.builtin") then

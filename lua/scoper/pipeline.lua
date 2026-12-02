@@ -37,17 +37,20 @@ function M.context_key(selection)
   local snap = State.snapshot and State.snapshot()
     or { root = State.root(), scope = State.active_name(), definition = State.active_scope() }
   selection = selection or M.resolve(snap)
+  local lsp = config().lsp or {}
   return vim.fn.sha256(vim.json.encode({
     snap.root,
     snap.scope,
     snap.revision or 0,
-    snap.definition,
+    snap.enabled == true,
+    snap.definition or vim.NIL,
     M.mode(),
-    selection.path or selection.requested,
-    (config().lsp or {}).cmd,
-    (config().lsp or {}).clangd_args,
-    (config().lsp or {}).extra_args,
-    (config().lsp or {}).query_drivers,
+    selection.path or vim.NIL,
+    selection.requested or vim.NIL,
+    lsp.cmd or vim.NIL,
+    lsp.clangd_args or vim.NIL,
+    lsp.extra_args or vim.NIL,
+    lsp.query_drivers or vim.NIL,
   })),
     selection
 end
@@ -123,7 +126,14 @@ function M.write_filtered_compile_commands(opts)
   for _ = 1, 2 do
     local res, job
     res, job, selection = prepare(opts, selection)
-    res = res or Cdb.run(job)
+    if job then
+      res = Cdb.run(job)
+      -- The synchronous reader has released the decoded command tables.
+      -- Do a proportional, capped GC step here before returning to editor callbacks.
+      if collectgarbage("isrunning") then
+        collectgarbage("step", math.min(4096, math.ceil(job.meta.source.size / 1024)))
+      end
+    end
     local same_context = true
     if job then
       -- Source stamps alone do not detect a resolver selecting another build.
@@ -134,9 +144,10 @@ function M.write_filtered_compile_commands(opts)
     end
     if not same_context then
       failure = "project, scope or database selection kept changing while filtering"
+    elseif res.stale_output then
+      failure = "filtered database kept changing during publication"
     elseif
-      not res.stale_source
-      and (not job or not res.dir or Cdb.same_stamp(job.meta.source, Cdb.stamp(job.cc)))
+      not res.stale_source and (not job or Cdb.same_stamp(job.meta.source, Cdb.stamp(job.cc)))
     then
       return finish(res, selection)
     else
@@ -151,7 +162,9 @@ end
 -- by cdb.run) or nil plus the job for cdb.run.
 function prepare(opts, selection)
   local mode = M.mode()
-  if mode == "disabled" or mode == "native" then return { info = mode, reason = mode } end
+  if mode == "disabled" or mode == "native" then
+    return { info = mode, reason = mode }, nil, { candidates = {}, reason = mode }
+  end
   selection = selection or M.resolve()
   local cc = selection.path
   local scope = vim.deepcopy(State.active_scope())
@@ -193,8 +206,8 @@ function prepare(opts, selection)
   -- too so the skip path can report the same message as a real run.
   -- -------------------------------------------------------------------
   local fingerprint = vim.fn.sha256(vim.json.encode({
-    -- Outside paths may be excluded relative to any overlapping include.
-    6,
+    -- Literal bracket ancestors in absolute glob includes changed in version 8.
+    8,
     Path.key(State.root()),
     cc,
     mode,
@@ -297,7 +310,7 @@ function finish(res, selection)
   })
   runtime._last_filter = vim.deepcopy(M._last_result)
   if res.warn then vim.notify(res.warn, vim.log.levels.WARN) end
-  return res.dir, res.info, res.changed, res.stale, selection
+  return res.dir, res.info, res.changed, res.stale, selection, context
 end
 function M.status()
   local mode = M.mode()
@@ -378,7 +391,7 @@ local function run_in_background(job, cb, opts)
     cb(ok and res or { info = "filter failed: " .. tostring(res) })
   end
 
-  local made, mkdir_error = pcall(vim.fn.mkdir, job.out_dir, "p")
+  local made, mkdir_error = Util.ensure_directory(job.out_dir)
   if not made then
     cleanup("failed (cannot create cache directory)")
     return cb({
@@ -388,11 +401,10 @@ local function run_in_background(job, cb, opts)
   end
   local wrote, write_result = pcall(vim.fn.writefile, { vim.json.encode(job) }, job_path)
   if not wrote or write_result ~= 0 then return run_here("can't write " .. job_path) end
-  local ok, err = pcall(
-    vim.system,
-    runtime._worker_cmd(job_path, result_path),
-    { text = true, timeout = runtime._worker_timeout },
-    function(proc)
+  local timeout = runtime._worker_timeout
+  local ok, err = pcall(function()
+    local cmd = runtime._worker_cmd(job_path, result_path)
+    vim.system(cmd, { text = true, timeout = timeout }, function(proc)
       vim.schedule(function()
         if proc.code == 0 and (proc.signal or 0) == 0 then
           local res = read_json(result_path)
@@ -400,12 +412,14 @@ local function run_in_background(job, cb, opts)
           if res.dir ~= nil then
             -- A cache cleanup or concurrent repair can replace the object
             -- between worker verification and delivery on the main loop.
-            if
-              type(res.dir) ~= "string"
-              or res.context ~= job.context
-              or not Cdb.same_stamp(res.out_stamp, Cdb.stamp(res.dir .. "/compile_commands.json"))
-            then
+            if type(res.dir) ~= "string" or res.context ~= job.context then
               return run_here("worker output unavailable or changed")
+            end
+            local stamp = Cdb.stamp(res.dir .. "/compile_commands.json")
+            if not stamp then return run_here("worker output unavailable or changed") end
+            if not Cdb.same_stamp(res.out_stamp, stamp) then
+              cleanup("output replaced")
+              return cb({ stale_output = true })
             end
           end
           cleanup("ok")
@@ -414,28 +428,28 @@ local function run_in_background(job, cb, opts)
         if proc.code == 124 then
           cleanup("timed out")
           return cb({
-            info = ("filter timed out after %d s"):format(runtime._worker_timeout / 1000),
+            info = ("filter timed out after %g s"):format(timeout / 1000),
           })
         end
         run_here(("exit %d: %s"):format(proc.code, vim.trim(proc.stderr or "")))
       end)
-    end
-  )
+    end)
+  end)
   if not ok then run_here(tostring(err)) end
 end
 
 -- Normally prepares in a worker, with the compatibility fallback described
 -- above. Calls cb(dir, info, changed, stale) when done, or immediately for a
--- warm/no-preparation result. Obsolete context results add a fifth true value.
+-- warm/no-preparation result. Obsolete context results set the fifth value;
+-- successful delivery also provides the validated selection and context key.
 function M._filter_async(cb, opts)
   local function deliver(res, selection)
-    -- The fifth asynchronous result is reserved for obsolete contexts.
-    local dir, info, changed, stale = finish(res, selection)
-    return cb(dir, info, changed, stale)
+    local dir, info, changed, stale, resolved, context = finish(res, selection)
+    return cb(dir, info, changed, stale, nil, resolved, context)
   end
-  local function attempt(retries)
-    local res, job, selection = prepare(opts)
-    if res then return deliver(res, selection) end
+  local function attempt(retries, selection)
+    local res, job, prepared = prepare(opts, selection)
+    if res then return deliver(res, prepared) end
     run_in_background(job, function(r)
       local current, resolved = M.context_key()
       if r.obsolete or job.context ~= current then
@@ -443,14 +457,20 @@ function M._filter_async(cb, opts)
         -- nor hand a stale output to a restart caller.
         return cb(nil, "project, scope or database selection changed", false, true, true)
       end
-      if r.stale_source or (r.dir and not Cdb.same_stamp(job.meta.source, Cdb.stamp(job.cc))) then
-        if retries > 0 then return attempt(retries - 1) end
+      if r.stale_output then
+        -- Another publisher can install the same content-addressed object
+        -- before delivery. Recheck the metadata or verify it in a new worker.
+        if retries > 0 then return attempt(retries - 1, resolved) end
+        return deliver({ info = "filtered database kept changing before delivery" }, resolved)
+      end
+      if r.stale_source or not Cdb.same_stamp(job.meta.source, Cdb.stamp(job.cc)) then
+        if retries > 0 then return attempt(retries - 1, resolved) end
         return deliver({ info = "compile_commands.json kept changing while filtering" }, resolved)
       end
       deliver(r, resolved)
     end, opts)
   end
-  attempt(1)
+  attempt(1, opts and opts.selection)
 end
 
 return M
