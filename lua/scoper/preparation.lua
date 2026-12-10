@@ -91,8 +91,8 @@ function M.plan(state, cache, mode, selection, context_key, opts)
   -- -------------------------------------------------------------------
   local brackets = Path.capture_brackets(scope.include)
   local fingerprint = Host.sha256(Host.json.encode({
-    -- Literal bracket ancestors in absolute glob includes changed in version 8.
-    8,
+    -- Version 9 retains exact numeric lexemes from compilation records.
+    9,
     Path.key(state.root()),
     cc,
     mode,

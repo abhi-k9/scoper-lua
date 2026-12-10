@@ -1,5 +1,6 @@
 -- Neovim services for the shared storage and compilation database modules.
 local M = {
+  lpeg = vim.lpeg,
   uv = vim.uv,
   copy = vim.deepcopy,
   json = vim.json,
@@ -24,9 +25,6 @@ function M.read_bytes(path)
     lines[i] = line:gsub("\n", "\0")
   end
   return table.concat(lines, "\n")
-end
-function M.write_lines(lines, path)
-  return vim.fn.writefile(lines, path)
 end
 function M.merge(base, extra)
   return vim.tbl_extend("force", base, extra)

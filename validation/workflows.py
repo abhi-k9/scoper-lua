@@ -111,6 +111,7 @@ assert(s.last_result().persisted)
         selected = project / "commands with spaces.json"
         rows = [{"directory": str(project), "file": path, "arguments": ["cc", "-DNAME=A B", "-c", path]}
                 for path in ["src/one.cpp", "src/one.cpp", "outside.cpp"]]
+        rows[0]["tool_metadata"] = {"id": 999999999999999999999, "other": [True, None]}
         selected.write_text(json.dumps(rows), encoding="utf-8")
         original = selected.read_bytes()
         invoke("database", "select", str(selected))

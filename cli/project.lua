@@ -14,7 +14,7 @@ function M.text(value, name)
   return value
 end
 local function token(store)
-  return Host.sha256(store.version() or "")
+  return Host.sha256((store.version() or "") .. "\0" .. store.activation)
 end
 function M.open(root, directory)
   local doc, err = Project.read(root)
@@ -198,9 +198,9 @@ function M.run(project, op, input, expected)
       local kind = op:match("^[^.]+")
       local seen, items = {}, {}
       local function key(path)
-        return kind == "include" and Path.fold(
-          Path.absolute(path, project.root, { expand_env = true })
-        ) or path
+        return kind == "include"
+            and Path.fold(Path.absolute(path, project.root, { expand_env = true }))
+          or path
       end
       for _, path in ipairs(prev.definition[kind]) do
         seen[key(path)] = true

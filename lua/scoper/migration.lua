@@ -19,6 +19,9 @@ local function read_marker(store)
   local data = regular(marker(store))
   if not data then return nil end
   local value = Host.json.decode(data)
+  if value.version == 1 and value.active == false and type(value.generation) == "string" then
+    return nil, data
+  end
   assert(
     value.version == 1
       and type(value.target) == "string"
@@ -73,6 +76,7 @@ function M.open(Store, root, fresh, directory)
   local active, stamp = read_marker(origin)
   local target = active and Store.new(root, fresh, active.target) or origin
   if active then assert(regular(target.path()), "activated state is missing") end
+  target.activation = stamp or ""
   local save = target.save
   local function unchanged()
     local _, current = read_marker(origin)
@@ -106,7 +110,7 @@ function M.run(root, from, dest, dry_run, rollback)
   )
   local target = Store.new(root, function() end, dest)
   local function plan()
-    local activation = read_marker(origin)
+    local activation, prior = read_marker(origin)
     assert(
       not activation or Path.key(activation.target) == Path.key(dest),
       "a different target is active"
@@ -146,7 +150,20 @@ function M.run(root, from, dest, dry_run, rollback)
         Host.sha256(existing) == activation.target_digest,
         "target changed after cutover; reconcile before rollback"
       )
-      if not dry_run then assert(Host.uv.fs_unlink(marker(origin))) end
+      if not dry_run then
+        assert(
+          Util.atomic_write(
+            marker(origin),
+            {
+              Host.json.encode({
+                version = 1,
+                active = false,
+                generation = Host.sha256(Host.json.encode(activation)),
+              }),
+            }
+          )
+        )
+      end
       return report
     end
     assert(not rollback, "project has no active migration")
@@ -159,6 +176,7 @@ function M.run(root, from, dest, dry_run, rollback)
         Host.json.encode({
           version = 1,
           target = dest,
+          generation = Host.sha256(prior or "initial"),
           source_digest = Host.sha256(old),
           target_digest = Host.sha256(verified),
         }),

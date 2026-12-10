@@ -163,7 +163,7 @@ local function execute(op, root, input, options)
         type = "header",
         protocol = 1,
         project_root = root,
-        version = Host.sha256(project.store.version()),
+        version = Host.sha256(project.store.version() .. "\0" .. project.store.activation),
       }) .. "\n")
     end
     local count = require("cli.search").run(project, op, input, function(row)
@@ -216,18 +216,14 @@ function M.run(args)
       if #bytes > 1048576 then fail("request exceeds 1 MiB", "request_too_large") end
       local parsed, request = pcall(Json.decode, bytes)
       if not parsed then fail("invalid JSON request", "invalid_json") end
-      object(
-        request,
-        "request",
-        {
-          protocol = true,
-          id = true,
-          op = true,
-          project_root = true,
-          input = true,
-          if_version = true,
-        }
-      )
+      object(request, "request", {
+        protocol = true,
+        id = true,
+        op = true,
+        project_root = true,
+        input = true,
+        if_version = true,
+      })
       if request.id ~= nil and type(request.id) ~= "string" then fail("id must be a string") end
       id = request.id
       if request.protocol ~= 1 then fail("expected protocol 1", "unsupported_protocol") end

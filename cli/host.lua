@@ -2,6 +2,7 @@ local uv = require("uv")
 local Json = require("cli.json")
 local Path = require("scoper.path")
 local M = {
+  lpeg = require("lpeg"),
   uv = uv,
   copy = require("cli.platform").copy,
   json = Json,
@@ -30,14 +31,6 @@ function M.read_bytes(path)
   local data, err = file:read("*a")
   file:close()
   return assert(data, err)
-end
-function M.write_lines(lines, path)
-  local fd = assert(uv.fs_open(path, "wx", 384))
-  local bytes = table.concat(lines, "\n") .. "\n"
-  local written, err = uv.fs_write(fd, bytes, 0)
-  local closed, close_err = uv.fs_close(fd)
-  assert(written == #bytes and closed, err or close_err or "short write")
-  return 0
 end
 function M.keys(t)
   local keys = {}
