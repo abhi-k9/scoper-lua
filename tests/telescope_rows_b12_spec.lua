@@ -75,6 +75,25 @@ describe("Telescope scope filtering", function()
     end
   end)
 
+  it("reuses grep membership for adjacent hits including rejected files", function()
+    local calls = {}
+    ctx.in_scope = function(path)
+      calls[#calls + 1] = path
+      return path == "yes"
+    end
+    local make = Pickers._telescope_entry_maker(ctx, function()
+      return function(line)
+        return { filename = line:match("^%a+"), value = line }
+      end
+    end, {}, false)
+    assert.equals("yes:1", make("yes:1").value)
+    assert.equals("yes:2", make("yes:2").value)
+    assert.is_nil(make("no:1"))
+    assert.is_nil(make("no:2"))
+    assert.equals("yes:3", make("yes:3").value)
+    assert.same({ "yes", "no", "yes" }, calls)
+  end)
+
   it("honors a custom entry's path over its display filename, including nil drops", function()
     local item = { path = "src/keep/file", filename = "other" }
     local function custom(line)

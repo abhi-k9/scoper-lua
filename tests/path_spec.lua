@@ -25,6 +25,18 @@ describe("path.normalize", function()
     assert.equals("/", Path.normalize("/"))
   end)
 
+  it("expands environment variables in absolute paths only when requested", function()
+    local name = "SCOPER_TEST_PATH_SEGMENT"
+    local saved = vim.env[name]
+    vim.env[name] = "segment"
+    local prefix = Path.is_windows and "c:/project/" or "/project/"
+    local literal = prefix .. "$" .. name .. "/a.cpp"
+    local expanded = Path.normalize(literal, { expand_env = true })
+    vim.env[name] = saved
+    assert.equals(prefix .. "segment/a.cpp", expanded)
+    assert.equals(literal, Path.normalize(literal))
+  end)
+
   it("collapses redundant separators and . segments", function()
     assert.equals("/foo/bar", Path.normalize("/foo//./bar"))
   end)

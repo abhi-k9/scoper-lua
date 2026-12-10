@@ -132,3 +132,24 @@ describe("compilation database selection", function()
     end
   )
 end)
+
+describe("CDB file resolution across build directories", function()
+  it("matches uncached resolution for repeated, alternating and relative directories", function()
+    local path = require("scoper.path")
+    local root = path.normalize(vim.fn.getcwd())
+    local entries, expected = {}, {}
+    for _, dir in ipairs({ root .. "/a", root .. "/a", root .. "/b", "relative", root .. "/a" }) do
+      for _, file in ipairs({ "../src/a.c", "b.c", root .. "/fixed.c" }) do
+        entries[#entries + 1] = { directory = dir, file = file }
+        expected[#expected + 1] = path.absolute(path.absolute(file, dir), root)
+      end
+    end
+    local paths = {}
+    local kept = require("scoper.cdb").filter(entries, function(file)
+      paths[#paths + 1] = file
+      return true
+    end, root)
+    assert.same(expected, paths)
+    assert.same(entries, kept)
+  end)
+end)

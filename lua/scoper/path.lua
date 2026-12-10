@@ -51,8 +51,28 @@ end
 --
 -- Does NOT touch the filesystem (no stat, no realpath). Pure string work.
 -- ---------------------------------------------------------------------------
+-- Generated compilation databases often repeat fully qualified source paths.
+-- Ordinary absolute paths need no component-by-component normalization. Leave
+-- dot-prefixed components, roots, and UNC/device prefixes to vim.fs.normalize.
+local function plain_absolute(path)
+  if M.is_windows then
+    if not path:match("^%a:[/\\]") then return nil end
+    path = path:sub(1, 1):lower() .. path:sub(2):gsub("\\", "/")
+  elseif path:sub(1, 1) ~= "/" then
+    return nil
+  end
+  if path:sub(-1) ~= "/" and not path:find("//", 1, true) and not path:find("/.", 1, true) then
+    return path
+  end
+end
+
 function M.normalize(path, opts)
   if not path or path == "" then return "" end
+
+  if not (opts and opts.expand_env) then
+    local absolute = plain_absolute(path)
+    if absolute then return absolute end
+  end
 
   -- Neovim also expands the tilde in literal names such as "~draft".
   if path:sub(1, 1) == "~" and #path > 1 and path:sub(2, 2) ~= "/" then
@@ -169,7 +189,7 @@ end
 -- vim.fs.abspath can't do this alone: it only resolves against the process
 -- cwd, and leaves a root-relative "/src" without a drive.
 -- ---------------------------------------------------------------------------
-function M.absolute(path, base, opts)
+function M.absolute(path, base, opts, base_cache)
   if not path or path == "" then return "" end
   -- A literal relative operand on POSIX can be normalized in one pass.
   -- Keep home/environment expansion and drive-relative resolution below.
@@ -186,7 +206,19 @@ function M.absolute(path, base, opts)
   end
   local norm = M.normalize(path, opts)
   if M.is_absolute(norm) then return norm end
-  base = M.normalize(base or M.cwd())
+  -- CDB entries commonly share a working directory. A caller-owned one-entry
+  -- cache saves only its lexical normalization; drive-relative resolution below
+  -- still uses the current entry, and absolute files never touch the cache.
+  base = base or M.cwd()
+  if base_cache and base_cache.raw == base then
+    base = base_cache.normalized
+  else
+    local normalized = M.normalize(base)
+    if base_cache then
+      base_cache.raw, base_cache.normalized = base, normalized
+    end
+    base = normalized
+  end
   if M.is_windows then
     if norm:sub(1, 1) == "/" then return win_root(base) .. norm end
     local drive, rest = norm:match("^(%a:)(.*)$")
@@ -226,6 +258,13 @@ function M.key_under(c, p)
   return c:sub(1, #b) == b
 end
 
+-- Both paths are normalized and child is known to be under base. Use the
+-- separator already present on filesystem roots and preserve child spelling.
+function M.relative_under(child, base)
+  if #child == #base then return "." end
+  return child:sub(#boundary(base) + 1)
+end
+
 function M.is_under(child, parent)
   return M.key_under(M.key(child), M.key(parent))
 end
@@ -239,8 +278,7 @@ function M.relative(path, base)
   base = M.normalize(base or M.cwd())
   local c, p = cmp_key(path), cmp_key(base)
   if not M.key_under(c, p) then return path end
-  if c == p then return "." end
-  return path:sub(#boundary(p) + 1)
+  return M.relative_under(path, base)
 end
 
 function M.has_glob_syntax(s)
@@ -385,12 +423,22 @@ local function rel_matcher(pat, anchored)
   local full, part = compiled(pat), compiled(trimmed)
   if full == false or part == false then return nil end
   local slashless = not anchored and not trimmed:find("/", 1, true)
+  if slashless then
+    return function(rel)
+      -- A trailing slash or a globstar can match the whole subject.
+      if full:match(rel) ~= nil then return true end
+      for component in rel:gmatch("[^/]+") do
+        if part:match(component) ~= nil then return true end
+      end
+      return false
+    end
+  end
   return function(rel)
     if full:match(rel) ~= nil then return true end
     local prefix
     for seg in rel:gmatch("[^/]+") do
       prefix = prefix and (prefix .. "/" .. seg) or seg
-      if part:match(slashless and seg or prefix) ~= nil then return true end
+      if part:match(prefix) ~= nil then return true end
     end
     return false
   end

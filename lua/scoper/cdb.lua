@@ -83,7 +83,7 @@ end
 -- values are passed through unchanged.
 -- ---------------------------------------------------------------------------
 function M.filter(entries, in_scope, project_root)
-  local kept = {}
+  local kept, directory_cache = {}, {}
   local last_file, last_directory, keep
   for _, e in ipairs(entries) do
     if type(e.file) == "string" then
@@ -91,7 +91,9 @@ function M.filter(entries, in_scope, project_root)
       -- depends only on its path and the fixed scope, independent of argv.
       if e.file ~= last_file or e.directory ~= last_directory then
         local file = e.file
-        if type(e.directory) == "string" then file = Path.absolute(file, e.directory) end
+        if type(e.directory) == "string" then
+          file = Path.absolute(file, e.directory, nil, directory_cache)
+        end
         if project_root and not Path.is_absolute(file) then
           file = Path.absolute(file, project_root)
         end

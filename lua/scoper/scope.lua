@@ -32,6 +32,30 @@ local function include_region(entry, root, brackets)
   return Path.absolute(prefix == "" and "." or prefix, root), pattern:sub(#prefix + 1)
 end
 
+-- Inside the project, all admitting literal includes share one exclusion
+-- base. For large lists look up component-boundary prefixes instead of
+-- comparing every root with every candidate. Outside, overlapping roots
+-- still need separate exclusion checks relative to each admitting include.
+local function project_include_index(dirs, project)
+  if #dirs < 16 then return nil end
+  local roots = {}
+  for _, dir in ipairs(dirs) do
+    if Path.key_under(project, dir) then
+      return function()
+        return true
+      end
+    end
+    if Path.key_under(dir, project) then roots[Path.relative_under(dir, project)] = true end
+  end
+  return function(rel)
+    if roots[rel] then return true end
+    for slash in rel:gmatch("()/") do
+      if roots[rel:sub(1, slash - 1)] then return true end
+    end
+    return false
+  end
+end
+
 function M.compile(scope, cwd, already_absolute, brackets)
   cwd = Path.normalize(cwd)
   local includes = scope.include or {}
@@ -51,17 +75,28 @@ function M.compile(scope, cwd, already_absolute, brackets)
       dirs[#dirs + 1] = Path.fold(canonical(region))
     end
   end
+  local indexed = project_include_index(dirs, cwd_key)
+  -- A **/literal/** exclusion matches a complete directory component with a
+  -- following slash. A final file of the same name remains eligible. Compile
+  -- all other patterns through the general glob matcher.
+  local components = {}
   for _, pat in ipairs(scope.exclude or {}) do
-    if Path.is_absolute(pat) then pat = canonical(pat) end
-    local m = Path.exclude_matcher(pat)
-    if m then table.insert(excludes, m) end
+    local component = pat:match("^%*%*/([%w_.-]+)/%*%*$")
+    if component then
+      components[Path.fold(component)] = true
+    else
+      if Path.is_absolute(pat) then pat = canonical(pat) end
+      local matcher = Path.exclude_matcher(pat)
+      if matcher then excludes[#excludes + 1] = matcher end
+    end
   end
-
-  -- `key` relative to `base` (both folded), or nil when it isn't under it.
-  local function rel_to(key, base)
-    if not Path.key_under(key, base) then return nil end
-    if key == base then return "." end
-    return key:sub(#base + (base:sub(-1) == "/" and 1 or 2))
+  if next(components) then
+    excludes[#excludes + 1] = function(_, rel)
+      for component in rel:gmatch("([^/]+)/") do
+        if components[component] then return true end
+      end
+      return false
+    end
   end
 
   local unrestricted_includes = #includes == 0
@@ -74,20 +109,24 @@ function M.compile(scope, cwd, already_absolute, brackets)
 
   local function match_absolute(path)
     local key = Path.fold(canonical(path))
-    local project_rel = rel_to(key, cwd_key)
+    local project_rel = Path.key_under(key, cwd_key) and Path.relative_under(key, cwd_key)
     if unrestricted_includes then return allowed(key, project_rel or key) end
 
     -- Inside the project every include shares the same exclusion base. Outside,
     -- an exclusion relative to ANY admitting include wins, regardless of order.
     local included = false
-    for _, d in ipairs(dirs) do
-      if Path.key_under(key, d) then
-        if #excludes == 0 then return true end
-        if project_rel then return allowed(key, project_rel) end
-        -- An individual external file has its own name relative to its parent.
-        local rel = key == d and d:match("[^/]+$") or rel_to(key, d)
-        if not allowed(key, rel) then return false end
-        included = true
+    if indexed and project_rel then
+      if indexed(project_rel) then return allowed(key, project_rel) end
+    else
+      for _, d in ipairs(dirs) do
+        if Path.key_under(key, d) then
+          if #excludes == 0 then return true end
+          if project_rel then return allowed(key, project_rel) end
+          -- An individual external file has its own name relative to its parent.
+          local rel = key == d and d:match("[^/]+$") or Path.relative_under(key, d)
+          if not allowed(key, rel) then return false end
+          included = true
+        end
       end
     end
     for _, g in ipairs(globs) do
@@ -105,8 +144,9 @@ function M.compile(scope, cwd, already_absolute, brackets)
   end
 
   if already_absolute then return match_absolute end
+  local base_cache = {}
   return function(path)
-    return match_absolute(Path.absolute(path, cwd))
+    return match_absolute(Path.absolute(path, cwd, nil, base_cache))
   end
 end
 

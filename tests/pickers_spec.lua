@@ -423,6 +423,30 @@ describe("scoper.pickers with fzf-lua", function()
     vim.cmd.cd(vim.fn.fnameescape(p.root))
   end)
 
+  it("visits nested operands once and still enters explicitly ignored roots", function()
+    if saved.executable("rg") ~= 1 then
+      pending("ripgrep is required")
+      return
+    end
+    local cwd = Path.normalize(p.root)
+    local ctx = { cwd = cwd, name = "overlap", excludes = {}, dirs = { cwd .. "/src" } }
+    for _, sub in ipairs({ "lib[1]", "ignored" }) do
+      local dir = cwd .. "/src/" .. sub
+      ctx.dirs[#ctx.dirs + 1] = dir
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "hit" }, dir .. "/a.c")
+    end
+    vim.fn.writefile({ "ignored/" }, cwd .. "/src/.ignore")
+    local opts = pickers._fzf_files_opts(ctx, vim.fn.shellescape)
+    local rows = run_files(opts)
+    local counts = {}
+    for _, row in ipairs(rows) do
+      counts[row] = (counts[row] or 0) + 1
+    end
+    assert.equals(1, counts["src/ignored/a.c"])
+    assert.equals(opts.cwd == cwd and 1 or 2, counts["src/lib[1]/a.c"])
+  end)
+
   it("treats a leading-dash include as a directory, never a ripgrep option", function()
     if saved.executable("rg") ~= 1 then
       pending("ripgrep is required for the integration check")

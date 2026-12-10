@@ -120,13 +120,29 @@ local function find_row_visible(ctx)
     local admitted = false
     for _, root in ipairs(roots) do
       if Path.key_under(absolute, root) then
-        if inside_project then return not is_git(absolute, Path.relative(absolute, project)) end
-        local rel = absolute == root and vim.fs.basename(root) or Path.relative(absolute, root)
+        if inside_project then
+          return not is_git(absolute, Path.relative_under(absolute, project))
+        end
+        local rel = absolute == root and vim.fs.basename(root)
+          or Path.relative_under(absolute, root)
         if is_git(absolute, rel) then return false end
         admitted = true
       end
     end
     return admitted
+  end
+end
+
+-- Match every distinct run of grep filenames against this picker's snapshot.
+-- Cache the decision (including false), never the row: coordinates and text
+-- belong to each hit. Keeping one key bounds memory across live query edits.
+local function grep_matcher(matches)
+  local last, accepted
+  return function(path)
+    if path ~= last then
+      last, accepted = path, matches(path)
+    end
+    return accepted
   end
 end
 
@@ -139,6 +155,7 @@ function M._telescope_entry_maker(ctx, factory, opts, hide_git)
   local make = opts.entry_maker
   local custom = make or opts.entry_index
   local in_scope = ctx.in_scope or State.matcher(ctx.cwd)
+  if not hide_git then in_scope = grep_matcher(in_scope) end
   local outside_git = hide_git and find_row_visible(ctx)
   return function(line)
     if not make then make = factory(opts) end
@@ -281,6 +298,34 @@ function M._rg_globs(excludes, dirs, cwd)
   return out
 end
 
+-- Keep every explicit operand: rg may enter an ignored directory or symlink
+-- supplied on the command line even when it skips it during a parent walk.
+-- An anchored negative glob skips just that entry during traversal; rg still
+-- visits the explicit operand. Only relative, in-project operands share this
+-- glob namespace. Leave rebased literal/external paths to their existing logic.
+local function overlap_flags(dirs, cwd)
+  local flags, roots = {}, {}
+  if not dirs or #dirs < 2 then return flags end
+  for _, dir in ipairs(dirs) do
+    roots[dir] = true
+  end
+  for _, dir in ipairs(dirs) do
+    if dir ~= cwd and Path.key_under(dir, cwd) then
+      local parent = vim.fs.dirname(dir)
+      while parent and Path.key_under(parent, cwd) do
+        if roots[parent] then
+          local rel = Path.relative(dir, cwd)
+          flags[#flags + 1] = "--glob=!/" .. rel:gsub("([*?%[%]{}\\])", "\\%1")
+          break
+        end
+        if parent == cwd then break end
+        parent = vim.fs.dirname(parent)
+      end
+    end
+  end
+  return flags
+end
+
 -- ripgrep matches globs case-sensitively unless told otherwise; on Windows
 -- the clangd filter and is_in_scope ignore case, so ripgrep must too.
 local function rg_case_flag()
@@ -300,10 +345,11 @@ end
 -- backend rows before decorating them, using the captured scope. Closures
 -- stay in this editor: fzf-lua's subprocess serializer cannot retain them.
 function M._fzf_transform(ctx, grep)
+  local matches = grep and grep_matcher(ctx.in_scope) or ctx.in_scope
   return function(line, opts)
     local path = line
     if grep then path = require("fzf-lua.path").entry_to_file(line, { cwd = ctx.cwd }).path end
-    if type(path) ~= "string" or not ctx.in_scope(path) then return nil end
+    if type(path) ~= "string" or not matches(path) then return nil end
     return require("fzf-lua.make_entry").file(line, opts)
   end
 end
@@ -383,6 +429,11 @@ function M._fzf_files_opts(ctx, escape)
     for _, ex in ipairs(M._rg_globs(excludes, ctx.dirs, cwd)) do
       table.insert(parts, M._rg_exclude(ex, escape))
     end
+    if not literal_roots then
+      for _, flag in ipairs(overlap_flags(ctx.dirs, cwd)) do
+        parts[#parts + 1] = escape(flag)
+      end
+    end
     -- Quoting protects shell syntax; -- protects directory names that rg
     -- would otherwise parse as options (for example an include named -U).
     if literal_roots then
@@ -457,6 +508,16 @@ function M.find()
       attach_mappings = attach_show_path_mapping,
     }
     local entry_opts = vim.tbl_extend("force", config.values, config.pickers.find_files or {}, opts)
+    local flags = overlap_flags(ctx.dirs, ctx.cwd)
+    local cmd = entry_opts.find_command or { "rg", "--files", "--color", "never" }
+    if
+      #flags > 0
+      and type(cmd) == "table"
+      and cmd[1] == "rg"
+      and not vim.tbl_contains(cmd, "--")
+    then
+      opts.find_command = vim.list_extend(vim.deepcopy(cmd), flags)
+    end
     opts.entry_maker =
       M._telescope_entry_maker(ctx, require("telescope.make_entry").gen_from_file, entry_opts, true)
     require("telescope.builtin").find_files(opts)
@@ -569,7 +630,13 @@ function M._fzf_grep_opts(ctx, query, escape)
   for _, ex in ipairs(M._rg_globs(literal_roots and {} or search_excludes(ctx, cwd), ctx.dirs, cwd)) do
     table.insert(parts, M._rg_exclude(ex, escape))
   end
-  if literal_roots then table.insert(parts, "--with-filename") end
+  if literal_roots then
+    table.insert(parts, "--with-filename")
+  else
+    for _, flag in ipairs(overlap_flags(ctx.dirs, cwd)) do
+      parts[#parts + 1] = escape(flag)
+    end
+  end
   table.insert(parts, "-e")
   return exact_fzf({
     prompt = ("Grep [%s]> "):format(ctx.name),
@@ -609,6 +676,7 @@ function M.grep(initial_query)
     if not telescope_literal_paths(ctx) then return end
     local config = require("telescope.config")
     local configured = config.pickers.live_grep or {}
+    local flags = overlap_flags(ctx.dirs, ctx.cwd)
     local additional = configured.additional_args or config.values.additional_args
     require("telescope.builtin").live_grep({
       prompt_title = ("Grep [%s]"):format(ctx.name),
@@ -625,6 +693,10 @@ function M.grep(initial_query)
         args = args or {}
         opts.entry_maker =
           M._telescope_entry_maker(ctx, require("telescope.make_entry").gen_from_vimgrep, opts)
+        local argv = opts.vimgrep_arguments or config.values.vimgrep_arguments
+        if #flags > 0 and (not argv or argv[1] == "rg") and not vim.tbl_contains(args, "--") then
+          return vim.list_extend(vim.deepcopy(args), flags)
+        end
         return args
       end,
     })
