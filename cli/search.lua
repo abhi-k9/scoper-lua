@@ -2,6 +2,12 @@ local uv = require("uv")
 local Json = require("cli.json")
 local Path = require("scoper.path")
 local M = {}
+local function executable()
+  local bundled =
+    Path.absolute(Path.is_windows and "rg.exe" or "rg", require("cli.host").dirname(uv.exepath()))
+  local found = uv.fs_stat(bundled)
+  return found and found.type == "file" and bundled or "rg"
+end
 
 local function binary(value)
   if Json.valid_utf8(value) then return value end
@@ -25,7 +31,7 @@ function M.path(value)
 end
 function M.available()
   local handle = uv.spawn(
-    "rg",
+    executable(),
     { args = { "--version" }, stdio = { nil, nil, nil } },
     function() end
   )
@@ -42,7 +48,7 @@ local function run(root, args, separator, row)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
   local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
   child = uv.spawn(
-    "rg",
+    executable(),
     { args = args, cwd = root, stdio = { nil, stdout, stderr }, hide = true },
     function(code, sig)
       exit, signal = code, sig
@@ -129,7 +135,14 @@ function M.run(project, op, input, emit)
     args[#args + 1] = "--null"
   end
   args[#args + 1] = "--"
-  local query = project.session.query()
+  local query
+  if input.scope then
+    local definition = project.session.scope(input.scope)
+    if not definition then fail("unknown scope", "missing_scope") end
+    query = require("scoper.scope").query(definition, project.root, true)
+  else
+    query = project.session.query()
+  end
   local roots = query.roots or { project.root }
   if #roots == 0 then return 0 end
   local seen = #roots > 1 and {} or nil

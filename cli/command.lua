@@ -68,7 +68,8 @@ local fields = {
   ["exclude.add"] = { paths = "paths" },
   ["exclude.remove"] = { paths = "paths" },
   ["config.export"] = { overwrite = "boolean?" },
-  ["grep"] = { pattern = "string", literal = "boolean?" },
+  ["files"] = { scope = "string?" },
+  ["grep"] = { pattern = "string", literal = "boolean?", scope = "string?" },
   ["state.migrate"] = { from = "path", to = "path?", dry_run = "boolean?", rollback = "boolean?" },
   ["completion"] = { shell = "string" },
   ["scope.match"] = { snapshot = "object?", paths = "paths" },
@@ -158,14 +159,12 @@ local function execute(op, root, input, options)
   if op == "files" or op == "grep" then
     local format, records = options.format, {}
     if format == "jsonl" then
-      write(
-        Json.encode({
-          type = "header",
-          protocol = 1,
-          project_root = root,
-          version = Host.sha256(project.store.version()),
-        }) .. "\n"
-      )
+      write(Json.encode({
+        type = "header",
+        protocol = 1,
+        project_root = root,
+        version = Host.sha256(project.store.version()),
+      }) .. "\n")
     end
     local count = require("cli.search").run(project, op, input, function(row)
       if format == "json" then
@@ -220,7 +219,14 @@ function M.run(args)
       object(
         request,
         "request",
-        { protocol = true, id = true, op = true, project_root = true, input = true, if_version = true }
+        {
+          protocol = true,
+          id = true,
+          op = true,
+          project_root = true,
+          input = true,
+          if_version = true,
+        }
       )
       if request.id ~= nil and type(request.id) ~= "string" then fail("id must be a string") end
       id = request.id
@@ -247,15 +253,13 @@ function M.run(args)
       result = { message = tostring(result), code = "io_error", status = 5 }
     end
     if format == "json" or format == "jsonl" then
-      write(
-        Json.encode({
-          protocol = 1,
-          id = id,
-          ok = false,
-          type = format == "jsonl" and "error" or nil,
-          error = { code = result.code, message = result.message },
-        }) .. "\n"
-      )
+      write(Json.encode({
+        protocol = 1,
+        id = id,
+        ok = false,
+        type = format == "jsonl" and "error" or nil,
+        error = { code = result.code, message = result.message },
+      }) .. "\n")
     else
       io.stderr:write(result.message, "\n")
     end

@@ -166,7 +166,10 @@ function M.run(job)
   if job.require_native_directory then
     for _, entry in ipairs(entries) do
       local dir = entry.directory
-      if not Path.is_absolute(dir) or (not Path.is_windows and dir:match("^[/\\][/\\]")) then
+      if
+        not Path.is_absolute(Path.normalize(dir))
+        or (not Path.is_windows and dir:match("^[/\\][/\\]"))
+      then
         return { info = "compilation directory needs a native absolute path: " .. dir }
       end
     end

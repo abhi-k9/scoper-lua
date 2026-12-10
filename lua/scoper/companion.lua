@@ -9,6 +9,7 @@ function M.resolve(configured)
   local name = Path.is_windows and "scoper.exe" or "scoper"
   local path = configured or vim.env.SCOPER_EXECUTABLE
   if path then
+    path = Path.normalize(path)
     if not Path.is_absolute(path) then return nil, "expected an absolute executable path" end
   else
     local bundled = root .. "/bin/" .. name

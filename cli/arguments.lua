@@ -33,6 +33,7 @@ local values = {
   ["--state-dir"] = "state_dir",
   ["--if-version"] = "version",
   ["--from"] = "from",
+  ["--scope"] = "scope",
   ["--to"] = "to",
   ["-e"] = "pattern",
 }
@@ -58,7 +59,8 @@ function M.parse(args, fail)
       i = i + 1
       if not args[i] then fail("missing value for " .. arg) end
       local key = values[arg]
-      local target = (key == "from" or key == "to" or key == "pattern") and input or options
+      local target = (key == "scope" or key == "from" or key == "to" or key == "pattern") and input
+        or options
       if target[key] then fail("duplicate " .. arg) end
       target[key] = args[i]
     elseif flags[arg] then

@@ -24,7 +24,7 @@ local function back_up(path, contents)
 end
 
 function M.new(root, fresh_state, data_dir)
-  data_dir = data_dir or Host.state_dir()
+  data_dir = Path.normalize(data_dir or Host.state_dir())
   local messages = {}
   local function notify(message, level)
     messages[#messages + 1] = { message = message, level = level }

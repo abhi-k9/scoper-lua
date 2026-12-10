@@ -2,6 +2,7 @@
 import argparse
 import base64
 import concurrent.futures
+import errno
 import json
 import os
 from pathlib import Path
@@ -53,11 +54,20 @@ def exercise(executable, nvim):
         assert invoke("files", "--null", machine=False).endswith(b"one.cpp\0")
         if os.name != "nt":
             unusual = os.fsencode(src) + b"/bad-\xff\n.cpp"
-            with open(unusual, "wb") as out:
-                out.write(b"magic\n")
+            try:
+                with open(unusual, "wb") as out:
+                    out.write(b"magic\n")
+            except OSError as error:
+                if error.errno != errno.EILSEQ:
+                    raise
+                # APFS requires valid Unicode. Newlines still exercise record framing.
+                unusual = os.fsencode(src) + b"/line\nbreak.cpp"
+                with open(unusual, "wb") as out:
+                    out.write(b"magic\n")
             assert unusual in invoke("files", "--null", machine=False).split(b"\0")
             path = invoke("grep", "-e", "magic")["records"][0]["path"]
-            assert base64.b64decode(path["bytes"]) == unusual
+            decoded = os.fsencode(path) if isinstance(path, str) else base64.b64decode(path["bytes"])
+            assert decoded == unusual
             os.unlink(unusual)
 
         state_path = Path(info["state_path"])

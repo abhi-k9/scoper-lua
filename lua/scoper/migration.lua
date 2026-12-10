@@ -93,6 +93,8 @@ function M.open(Store, root, fresh, directory)
   return target
 end
 function M.run(root, from, dest, dry_run, rollback)
+  from = Path.normalize(from)
+  if dest then dest = Path.normalize(dest) end
   local Store = require("scoper.store")
   local origin = Store.new(root, function() end, from)
   local active = read_marker(origin)
@@ -153,19 +155,14 @@ function M.run(root, from, dest, dry_run, rollback)
       if not existing then assert(Util.atomic_write(target.path(), { converted:sub(1, -2) })) end
       local verified = assert(regular(target.path()))
       assert(Host.equal(validate(verified), doc), "migration verification failed")
-      assert(
-        Util.atomic_write(
-          marker(origin),
-          {
-            Host.json.encode({
-              version = 1,
-              target = dest,
-              source_digest = Host.sha256(old),
-              target_digest = Host.sha256(verified),
-            }),
-          }
-        )
-      )
+      assert(Util.atomic_write(marker(origin), {
+        Host.json.encode({
+          version = 1,
+          target = dest,
+          source_digest = Host.sha256(old),
+          target_digest = Host.sha256(verified),
+        }),
+      }))
     end
     return report
   end
