@@ -1,0 +1,46 @@
+-- Probe a trusted absolute path, packaged sibling, or PATH command once per
+-- executable identity. All per-row callbacks remain entirely in-process.
+local Path = require("scoper.path")
+local M = {}
+local cache
+local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
+function M.resolve(configured)
+  if configured == false then return nil end
+  local name = Path.is_windows and "scoper.exe" or "scoper"
+  local path = configured or vim.env.SCOPER_EXECUTABLE
+  if path then
+    if not Path.is_absolute(path) then return nil, "expected an absolute executable path" end
+  else
+    local bundled = root .. "/bin/" .. name
+    path = vim.fn.executable(bundled) == 1 and bundled or vim.fn.exepath(name)
+  end
+  if not path or path == "" then return nil, "standalone executable unavailable" end
+  local stat = vim.uv.fs_stat(path)
+  if not stat or stat.type ~= "file" then return nil, "standalone executable unavailable" end
+  if
+    cache
+    and cache.path == path
+    and cache.size == stat.size
+    and cache.ino == stat.ino
+    and vim.deep_equal(stat.ctime, cache.ctime)
+  then
+    return cache.executable, cache.reason
+  end
+  local ok, supported = pcall(function()
+    local proc = vim.system({ path, "version", "--json" }, { text = true, timeout = 2000 }):wait()
+    if proc.code ~= 0 then return false end
+    local reply = vim.json.decode(proc.stdout)
+    return reply.ok
+      and reply.protocol == 1
+      and vim.tbl_contains(reply.result.protocols, 1)
+      and vim.tbl_contains(reply.result.capabilities, "cdb.worker.v1")
+  end)
+  cache = { path = path, size = stat.size, ino = stat.ino, ctime = stat.ctime }
+  if ok and supported then
+    cache.executable = path
+  else
+    cache.reason = "incompatible Scoper executable: " .. path
+  end
+  return cache.executable, cache.reason
+end
+return M

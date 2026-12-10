@@ -11,14 +11,21 @@ local function mark(value)
   else
     value[0] = nil
   end
-  for _, child in pairs(value) do mark(child) end
+  for _, child in pairs(value) do
+    mark(child)
+  end
   return value
 end
 
+local lpeg = require("lpeg")
+local scalar = lpeg.utfR(0, 0xd7ff) + lpeg.utfR(0xe000, 0x10ffff)
+local utf8 = scalar ^ 0 * -lpeg.P(1)
+function M.valid_utf8(text)
+  return utf8:match(text) ~= nil
+end
+
 function M.decode(text)
-  local lpeg = require("lpeg")
-  local scalar = lpeg.utfR(0, 0xd7ff) + lpeg.utfR(0xe000, 0x10ffff)
-  assert((scalar^0 * -lpeg.P(1)):match(text), "invalid UTF-8")
+  assert(M.valid_utf8(text), "invalid UTF-8")
   return mark(decode_value(text, nil, M.null, true))
 end
 
@@ -51,7 +58,9 @@ function M.encode(value)
       output[#output + 1] = "]"
     else
       local keys = {}
-      for key in pairs(item) do keys[#keys + 1] = key end
+      for key in pairs(item) do
+        keys[#keys + 1] = key
+      end
       table.sort(keys)
       output[#output + 1] = "{"
       for i, key in ipairs(keys) do

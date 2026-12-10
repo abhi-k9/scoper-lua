@@ -7,6 +7,7 @@
 -- background process pipeline.lua starts (cdb_worker.lua) to keep expensive
 -- database parsing/filtering out of the main loop during ordinary reloads.
 
+local Host = require("scoper.host")
 local Scope = require("scoper.scope")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
@@ -18,7 +19,7 @@ local M = {}
 -- replacement must not reuse metadata from an earlier file generation.
 local stamp_fields = { "size", "mtime_sec", "mtime_nsec", "ctime_sec", "ctime_nsec", "ino", "dev" }
 function M.stamp(path)
-  local stat = vim.uv.fs_stat(path)
+  local stat = Host.uv.fs_stat(path)
   if not stat or stat.type ~= "file" then return nil end
   return {
     size = stat.size,
@@ -56,10 +57,10 @@ function M.step_gc(size)
 end
 
 local function read_file(path, size)
-  local fd = vim.uv.fs_open(path, "r", 0)
+  local fd = Host.uv.fs_open(path, "r", 0)
   if not fd then return nil end
-  local content = vim.uv.fs_read(fd, size, 0)
-  vim.uv.fs_close(fd)
+  local content = Host.uv.fs_read(fd, size, 0)
+  Host.uv.fs_close(fd)
   if content and #content == size then return content end
 end
 
@@ -106,7 +107,7 @@ function M.filter(entries, in_scope, project_root)
 end
 
 local function string_list(values)
-  if not vim.islist(values) then return false end
+  if not Host.is_list(values) then return false end
   for _, value in ipairs(values) do
     if type(value) ~= "string" then return false end
   end
@@ -118,7 +119,7 @@ end
 -- `command` or a list of string `arguments`. A bad database is reported
 -- and the previous filtered output is left in place.
 function M.invalid(entries)
-  if not vim.islist(entries) then return "the top level is not a list" end
+  if not Host.is_list(entries) then return "the top level is not a list" end
   for i, e in ipairs(entries) do
     if type(e) ~= "table" then return ("entry %d is not an object"):format(i) end
     if type(e.file) ~= "string" or type(e.directory) ~= "string" then
@@ -152,7 +153,7 @@ function M.run(job)
     local contents = read_file(job.cc, job.meta.source.size)
     if contents and not contents:find("\0", 1, true) then
       if contents:sub(1, 3) == "\239\187\191" then contents = contents:sub(4) end
-      ok, entries = pcall(vim.json.decode, contents)
+      ok, entries = pcall(Host.json.decode, contents)
     end
   end
   if source_changed(job) then return stale_result() end
@@ -162,6 +163,14 @@ function M.run(job)
   local bad = M.invalid(entries)
   if bad then return { info = "compile_commands.json is not a compilation database: " .. bad } end
 
+  if job.require_native_directory then
+    for _, entry in ipairs(entries) do
+      local dir = entry.directory
+      if not Path.is_absolute(dir) or (not Path.is_windows and dir:match("^[/\\][/\\]")) then
+        return { info = "compilation directory needs a native absolute path: " .. dir }
+      end
+    end
+  end
   local total = #entries
   if job.kind ~= "copy" then
     entries = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
@@ -170,12 +179,12 @@ function M.run(job)
   if kept < total then M.step_gc(job.meta.source.size * (total - kept) / total) end
   -- Workers run in separate Lua processes with different table iteration orders.
   -- Canonicalize object keys so identical commands reuse the same object.
-  local encoded = vim.json.encode(entries, { sort_keys = true })
+  local encoded = Host.json.encode(entries, { sort_keys = true })
   -- Did the database clangd will read actually change? Source-database
   -- edits affecting only entries outside this scope rewrite nothing, so
   -- automatic reload can skip restarting clangd. Different scope contents
   -- use separate directories. The meta file hashes the current output.
-  local digest = vim.fn.sha256(encoded)
+  local digest = Host.sha256(encoded)
   local changed = digest ~= job.old_digest
   -- Content-addressed outputs are immutable to cooperating writers. A newer
   -- source generation can update the advisory metadata pointer without
@@ -219,12 +228,9 @@ function M.run(job)
   if source_changed(job) then return stale_result() end
 
   -- Best-effort: a failed meta write just means the next run re-filters.
-  local meta = vim.tbl_extend(
-    "force",
-    job.meta,
-    { digest = digest, out_stamp = out_stamp, kept = kept, total = total }
-  )
-  Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { vim.json.encode(meta) })
+  local meta =
+    Host.merge(job.meta, { digest = digest, out_stamp = out_stamp, kept = kept, total = total })
+  Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { Host.json.encode(meta) })
 
   if source_changed(job) then return stale_result() end
 

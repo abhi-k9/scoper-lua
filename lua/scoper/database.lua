@@ -1,14 +1,15 @@
 -- Bounded compilation-database resolution. This never executes build commands.
+local Host = require("scoper.host")
 local Path = require("scoper.path")
 local M = {}
 
 local function inspect_candidate(path, root)
   assert(type(path) == "string" and path ~= "", "database path must be a nonempty string")
   local full = Path.absolute(path, root)
-  local st = vim.uv.fs_stat(full)
+  local st = Host.uv.fs_stat(full)
   if st and st.type == "directory" then
     full = Path.absolute("compile_commands.json", full)
-    st = vim.uv.fs_stat(full)
+    st = Host.uv.fs_stat(full)
   end
   return full, st and st.type == "file"
 end
@@ -18,7 +19,7 @@ function M.resolve(root, opts, context, legacy)
   local explicit, reason = opts.path, "configured path"
   if opts.resolver then
     assert(type(opts.resolver) == "function", "compilation_database.resolver must be a function")
-    explicit, reason = opts.resolver(vim.deepcopy(context)), "resolver"
+    explicit, reason = opts.resolver(Host.copy(context)), "resolver"
   end
   if explicit ~= nil and explicit ~= false then
     local path, is_file = inspect_candidate(explicit, root)
@@ -37,12 +38,12 @@ function M.resolve(root, opts, context, legacy)
       { "compile_commands.json", "build/compile_commands.json", "out/compile_commands.json" }
     -- fs_scandir materializes the whole directory before its first result.
     -- Read bounded batches so the entry limit also bounds enumeration work.
-    local dir, err = vim.uv.fs_opendir(root, nil, 64)
+    local dir, err = Host.uv.fs_opendir(root, nil, 64)
     local extra, scanned = {}, 0
     if dir then
       while true do
         local entries
-        entries, err = vim.uv.fs_readdir(dir)
+        entries, err = Host.uv.fs_readdir(dir)
         if not entries then break end
         scanned = scanned + #entries
         if scanned > 4096 then break end
@@ -55,7 +56,7 @@ function M.resolve(root, opts, context, legacy)
         end
         if #candidates + #extra > 256 then break end
       end
-      vim.uv.fs_closedir(dir)
+      Host.uv.fs_closedir(dir)
     end
     if err then return { candidates = {}, reason = "database discovery failed: " .. err } end
     if scanned > 4096 or #candidates + #extra > 256 then
@@ -65,10 +66,10 @@ function M.resolve(root, opts, context, legacy)
       }
     end
     table.sort(extra)
-    vim.list_extend(candidates, extra)
+    Host.append(candidates, extra)
   end
   assert(
-    type(candidates) == "table" and vim.islist(candidates),
+    type(candidates) == "table" and Host.is_list(candidates),
     "database candidates must be a list"
   )
   assert(#candidates <= 256, "too many database candidates (maximum 256)")
@@ -77,7 +78,7 @@ function M.resolve(root, opts, context, legacy)
     local path, is_file = inspect_candidate(candidate, root)
     checked[#checked + 1] = path
     if is_file then
-      local key = Path.key(vim.uv.fs_realpath(path) or path)
+      local key = Path.key(Host.uv.fs_realpath(path) or path)
       if not seen[key] then
         found[#found + 1], seen[key] = path, true
       end

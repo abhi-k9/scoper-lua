@@ -5,6 +5,7 @@
 -- topic-specific modules instead. atomic_write (I/O) is shared by the
 -- versioned store and compilation-database publisher.
 
+local Host = require("scoper.host")
 local M = {}
 
 -- ---------------------------------------------------------------------------
@@ -75,23 +76,23 @@ end
 -- the two could silently disagree about which project is which.
 -- ---------------------------------------------------------------------------
 function M.cwd_hash(normalized_cwd)
-  return vim.fn.sha256(normalized_cwd):sub(1, 16)
+  return Host.sha256(normalized_cwd):sub(1, 16)
 end
 
 -- Create missing ancestors. A concurrent worker may create any component
 -- between our attempts, so accept EEXIST only for an actual directory.
 function M.ensure_directory(path)
-  local ok, err, code = vim.uv.fs_mkdir(path, 511)
+  local ok, err, code = Host.uv.fs_mkdir(path, 511)
   if code == "ENOENT" then
-    local parent = vim.fs.dirname(path)
+    local parent = Host.dirname(path)
     if parent and parent ~= path then
       local made, parent_err = M.ensure_directory(parent)
       if not made then return nil, parent_err end
-      ok, err, code = vim.uv.fs_mkdir(path, 511)
+      ok, err, code = Host.uv.fs_mkdir(path, 511)
     end
   end
   if code == "EEXIST" then
-    local stat = vim.uv.fs_stat(path)
+    local stat = Host.uv.fs_stat(path)
     if stat and stat.type == "directory" then return true end
   end
   return ok, err
@@ -115,15 +116,15 @@ local write_seq = 0
 
 function M.atomic_write(path, lines)
   write_seq = write_seq + 1
-  local tmp = ("%s.tmp.%d.%d"):format(path, vim.fn.getpid(), write_seq)
-  local wrote, res = pcall(vim.fn.writefile, lines, tmp)
+  local tmp = ("%s.tmp.%d.%d"):format(path, Host.uv.os_getpid(), write_seq)
+  local wrote, res = pcall(Host.write_lines, lines, tmp)
   if not wrote or res ~= 0 then
-    pcall(vim.uv.fs_unlink, tmp)
+    pcall(Host.uv.fs_unlink, tmp)
     return false, "write failed: " .. tostring(res)
   end
-  local ok, err = vim.uv.fs_rename(tmp, path)
+  local ok, err = Host.uv.fs_rename(tmp, path)
   if not ok then
-    pcall(vim.uv.fs_unlink, tmp)
+    pcall(Host.uv.fs_unlink, tmp)
     return false, "rename failed: " .. tostring(err)
   end
   return true

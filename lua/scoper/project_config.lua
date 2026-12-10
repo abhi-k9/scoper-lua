@@ -1,5 +1,6 @@
 -- Declarative project settings. Only explicitly allowed data reaches setup;
 -- executable paths, compiler trust and Lua callbacks remain local settings.
+local Host = require("scoper.host")
 local Path = require("scoper.path")
 local Scope = require("scoper.scope")
 local M = {}
@@ -12,7 +13,7 @@ local function text(value)
   )
 end
 local function list(value, validate)
-  assert(type(value) == "table" and vim.islist(value), "expected an array")
+  assert(type(value) == "table" and Host.is_list(value), "expected an array")
   assert(#value <= 4096, "too many list entries")
   for _, item in ipairs(value) do
     text(item)
@@ -20,7 +21,7 @@ local function list(value, validate)
   end
 end
 local function enum(value, choices)
-  assert(vim.tbl_contains(choices, value), "invalid value: " .. tostring(value))
+  assert(Host.contains(choices, value), "invalid value: " .. tostring(value))
 end
 local function boolean(value)
   assert(type(value) == "boolean", "expected boolean")
@@ -31,7 +32,7 @@ function M.validate(doc, json_shapes)
   -- preserves the distinction between an empty object and an empty array.
   local function object(value, name, fields)
     assert(
-      type(value) == "table" and (not json_shapes or not vim.islist(value)),
+      type(value) == "table" and (not json_shapes or not Host.is_list(value)),
       name .. " must be an object"
     )
     for key in pairs(value) do
@@ -44,7 +45,7 @@ function M.validate(doc, json_shapes)
     { version = true, settings = true, scopes = true, active = true, enabled = true }
   )
   assert(doc.version == 1, "unsupported project config version")
-  local settings = doc.settings == nil and vim.empty_dict() or doc.settings
+  local settings = doc.settings == nil and Host.object() or doc.settings
   object(
     settings,
     "settings",
@@ -125,13 +126,16 @@ local function same_file(a, b)
     and a.dev == b.dev
     and a.ino == b.ino
     and a.size == b.size
-    and vim.deep_equal(a.mtime, b.mtime)
-    and vim.deep_equal(a.ctime, b.ctime)
+    and Host.equal(a.mtime, b.mtime)
+    and Host.equal(a.ctime, b.ctime)
 end
 
 function M.read(root)
-  local path = M.path(root)
-  local stat, err, code = vim.uv.fs_lstat(path)
+  return M.read_file(M.path(root))
+end
+
+function M.read_file(path)
+  local stat, err, code = Host.uv.fs_lstat(path)
   if not stat then
     if code == "ENOENT" then return {} end
     return nil, err
@@ -140,23 +144,23 @@ function M.read(root)
   if stat.size > LIMIT then return nil, ".scoper.json exceeds 1 MiB" end
   local ok, doc = pcall(function()
     -- A bounded read also covers a file growing after the size check.
-    local fd = assert(vim.uv.fs_open(path, "r", 0))
-    local opened = vim.uv.fs_fstat(fd)
-    local contents, read_err = vim.uv.fs_read(fd, stat.size, 0)
-    local after = vim.uv.fs_fstat(fd)
-    vim.uv.fs_close(fd)
+    local fd = assert(Host.uv.fs_open(path, "r", 0))
+    local opened = Host.uv.fs_fstat(fd)
+    local contents, read_err = Host.uv.fs_read(fd, stat.size, 0)
+    local after = Host.uv.fs_fstat(fd)
+    Host.uv.fs_close(fd)
     assert(contents, read_err)
     assert(
       same_file(stat, opened)
         and same_file(opened, after)
-        and same_file(after, vim.uv.fs_lstat(path)),
+        and same_file(after, Host.uv.fs_lstat(path)),
       "project config changed while reading; reload to retry"
     )
     assert(#contents <= LIMIT, ".scoper.json exceeds 1 MiB")
     assert(#contents == opened.size, "incomplete project config read")
     -- The JSON decoder accepts a complete prefix before a raw NUL.
     assert(not contents:find("\0", 1, true), "raw NUL in project config")
-    return M.validate(vim.json.decode(contents), true)
+    return M.validate(Host.json.decode(contents), true)
   end)
   if not ok then return nil, tostring(doc) end
   return doc
@@ -165,10 +169,10 @@ end
 function M.export(root, doc, overwrite)
   local ok, err = pcall(M.validate, doc, true)
   if not ok then return false, tostring(err) end
-  local encoded = vim.json.encode(doc, { indent = "  ", sort_keys = true }) .. "\n"
+  local encoded = Host.json.encode(doc, { indent = "  ", sort_keys = true }) .. "\n"
   if #encoded > LIMIT then return false, "export exceeds 1 MiB" end
   local path = M.path(root)
-  local stat, stat_err, code = vim.uv.fs_lstat(path)
+  local stat, stat_err, code = Host.uv.fs_lstat(path)
   if not stat and code ~= "ENOENT" then return false, stat_err end
   if stat and (not overwrite or stat.type ~= "file") then
     return false, "config exists or is not a regular file; use ! to replace a regular file"
@@ -176,22 +180,40 @@ function M.export(root, doc, overwrite)
   -- Publish a complete file. A hard link gives no-clobber creation even if
   -- another editor creates the target concurrently. Unsupported filesystems
   -- fail explicitly rather than falling back to overwriting another file.
-  local temp = path .. ".tmp." .. vim.fn.getpid() .. "." .. vim.uv.hrtime()
-  local fd, open_err = vim.uv.fs_open(temp, "wx", 384)
+  local temp = path .. ".tmp." .. Host.uv.os_getpid() .. "." .. Host.uv.hrtime()
+  local fd, open_err = Host.uv.fs_open(temp, "wx", 384)
   if not fd then return false, open_err end
-  local written, write_err = vim.uv.fs_write(fd, encoded, 0)
-  local closed, close_err = vim.uv.fs_close(fd)
+  local written, write_err = Host.uv.fs_write(fd, encoded, 0)
+  local closed, close_err = Host.uv.fs_close(fd)
   local published, publish_err
   if written == #encoded and closed then
     if overwrite then
-      published, publish_err = vim.uv.fs_rename(temp, path)
+      published, publish_err = Host.uv.fs_rename(temp, path)
     else
-      published, publish_err = vim.uv.fs_link(temp, path)
+      published, publish_err = Host.uv.fs_link(temp, path)
     end
   end
-  vim.uv.fs_unlink(temp)
+  Host.uv.fs_unlink(temp)
   return published == true,
     write_err or close_err or publish_err or (not published and "incomplete write" or nil)
+end
+
+-- Dictionary settings merge; list values, including {}, replace as a unit.
+local dictionaries =
+  { project_config = true, project = true, compilation_database = true, lsp = true }
+function M.merge(base, overrides)
+  for key, value in pairs(overrides) do
+    if
+      type(value) == "table"
+      and type(base[key]) == "table"
+      and (dictionaries[key] or (not Host.is_list(value) and not Host.is_list(base[key])))
+    then
+      M.merge(base[key], value)
+    else
+      base[key] = Host.copy(value)
+    end
+  end
+  return base
 end
 
 return M

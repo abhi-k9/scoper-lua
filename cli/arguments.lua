@@ -1,0 +1,100 @@
+local M = {}
+local fields = {
+  ["scope.create"] = "name",
+  ["scope.show"] = "name?",
+  ["scope.select"] = "name",
+  ["scope.delete"] = "name",
+  ["include.add"] = "paths+",
+  ["include.remove"] = "paths+",
+  ["exclude.add"] = "paths+",
+  ["exclude.remove"] = "paths+",
+  ["database.select"] = "path",
+  ["scope.match"] = "paths+",
+  ["grep"] = "pattern",
+  ["completion"] = "shell",
+}
+local operations =
+  [[project.info status doctor scope.list scope.show scope.create scope.select scope.delete scope.enable scope.disable scope.toggle include.add include.remove include.list include.clear exclude.add exclude.remove exclude.list files grep database.list database.current database.select database.clear database.prepare lsp.info lsp.clangd-config config.show config.export state.migrate cache.info scope.match scope.query completion]]
+M.operations = {}
+for op in operations:gmatch("%S+") do
+  M.operations[op] = true
+end
+M.usage = [[Usage: scoper [--project-root PATH] COMMAND [--json]
+  project info | status | doctor
+  scope list|show|create|select|delete|enable|disable|toggle|match|query
+  include add|remove|list|clear | exclude add|remove|list
+  files [--null|--jsonl] | grep [-F] -e PATTERN [--jsonl]
+  database list|current|select|clear|prepare | lsp info|clangd-config
+  config show|export | cache info | state migrate --from DIR [--to DIR] [--dry-run|--rollback]
+  completion bash|zsh|fish|powershell | version [--json] | api --protocol 1
+]]
+local values = {
+  ["--project-root"] = "root",
+  ["--state-dir"] = "state_dir",
+  ["--if-version"] = "version",
+  ["--from"] = "from",
+  ["--to"] = "to",
+  ["-e"] = "pattern",
+}
+local flags = {
+  ["--dry-run"] = "dry_run",
+  ["--rollback"] = "rollback",
+  ["--overwrite"] = "overwrite",
+  ["-F"] = "literal",
+}
+function M.parse(args, fail)
+  local options, input, words = {}, {}, {}
+  local literal, i = false, 1
+  while i <= #args do
+    local arg = args[i]
+    if literal then
+      words[#words + 1] = arg
+    elseif arg == "--" then
+      literal = true
+    elseif arg == "--json" or arg == "--jsonl" or arg == "--null" then
+      if options.format then fail("select one output format") end
+      options.format = arg:sub(3)
+    elseif values[arg] then
+      i = i + 1
+      if not args[i] then fail("missing value for " .. arg) end
+      local key = values[arg]
+      local target = (key == "from" or key == "to" or key == "pattern") and input or options
+      if target[key] then fail("duplicate " .. arg) end
+      target[key] = args[i]
+    elseif flags[arg] then
+      input[flags[arg]] = true
+    elseif arg:sub(1, 1) == "-" then
+      fail("unknown option " .. arg)
+    else
+      words[#words + 1] = arg
+    end
+    i = i + 1
+  end
+  local op = table.remove(words, 1) or "help"
+  if not M.operations[op] and op ~= "version" and op ~= "help" then
+    op = op .. "." .. (table.remove(words, 1) or "")
+  end
+  if not M.operations[op] and op ~= "version" and op ~= "help" then
+    fail("unknown command: " .. op, "usage")
+  end
+  local field = fields[op]
+  if field == "paths+" then
+    if #words == 0 then fail("supply at least one path") end
+    input.paths = words
+  elseif field and not input.pattern then
+    local optional = field:sub(-1) == "?"
+    field = field:gsub("%?$", "")
+    if #words > 1 or not optional and #words ~= 1 then fail("expected " .. field) end
+    input[field] = words[1]
+  elseif #words ~= 0 then
+    fail("unexpected operands")
+  end
+  if
+    (options.format == "null" and op ~= "files")
+    or (options.format == "jsonl" and op ~= "files" and op ~= "grep")
+  then
+    fail("unsupported output format")
+  end
+  return op, input, options
+end
+return M

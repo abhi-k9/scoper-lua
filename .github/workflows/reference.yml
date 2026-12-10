@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -89,3 +89,5 @@ jobs:
           python validation/runtime.py "$RUNNER_TEMP/luvi$suffix"
           python scripts/build.py --luvi "$RUNNER_TEMP/luvi$suffix" --output "$RUNNER_TEMP/scoper$suffix"
           python validation/portable.py "$RUNNER_TEMP/scoper$suffix" reference
+          python validation/workflows.py "$RUNNER_TEMP/scoper$suffix"
+          SCOPER_EXECUTABLE="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$RUNNER_TEMP/scoper$suffix")" python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
