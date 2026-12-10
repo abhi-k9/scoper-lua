@@ -2,12 +2,15 @@
 local Path = require("scoper.path")
 local M = {}
 
-local function file_path(path, root)
+local function inspect_candidate(path, root)
   assert(type(path) == "string" and path ~= "", "database path must be a nonempty string")
   local full = Path.absolute(path, root)
   local st = vim.uv.fs_stat(full)
-  if st and st.type == "directory" then full = Path.absolute("compile_commands.json", full) end
-  return Path.normalize(full)
+  if st and st.type == "directory" then
+    full = Path.absolute("compile_commands.json", full)
+    st = vim.uv.fs_stat(full)
+  end
+  return full, st and st.type == "file"
 end
 
 function M.resolve(root, opts, context, legacy)
@@ -18,13 +21,12 @@ function M.resolve(root, opts, context, legacy)
     explicit, reason = opts.resolver(vim.deepcopy(context)), "resolver"
   end
   if explicit ~= nil and explicit ~= false then
-    local path = file_path(explicit, root)
-    local st = vim.uv.fs_stat(path)
+    local path, is_file = inspect_candidate(explicit, root)
     return {
-      path = st and st.type == "file" and path or nil,
+      path = is_file and path or nil,
       requested = path,
       candidates = { path },
-      reason = st and st.type == "file" and reason or "selected database is missing or not a file",
+      reason = is_file and reason or "selected database is missing or not a file",
       explicit = true,
     }
   end
@@ -72,10 +74,9 @@ function M.resolve(root, opts, context, legacy)
   assert(#candidates <= 256, "too many database candidates (maximum 256)")
   local checked, found, seen = {}, {}, {}
   for _, candidate in ipairs(candidates) do
-    local path = file_path(candidate, root)
+    local path, is_file = inspect_candidate(candidate, root)
     checked[#checked + 1] = path
-    local st = vim.uv.fs_stat(path)
-    if st and st.type == "file" then
+    if is_file then
       local key = Path.key(vim.uv.fs_realpath(path) or path)
       if not seen[key] then
         found[#found + 1], seen[key] = path, true

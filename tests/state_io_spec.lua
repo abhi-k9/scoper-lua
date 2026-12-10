@@ -1,3 +1,4 @@
+local Files = dofile("tests/fixtures/files.lua")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
 
@@ -5,16 +6,16 @@ describe("Scoper state I/O recovery", function()
   local State, data, old_data, path, original, notes, changed, autocmd
 
   before_each(function()
-    data, old_data = vim.fn.tempname(), vim.env.XDG_DATA_HOME
+    data, old_data = vim.fn.tempname() .. "[state]", vim.env.XDG_DATA_HOME
     vim.env.XDG_DATA_HOME = data
     package.loaded["scoper.state"] = nil
     State = require("scoper.state")
     State.load({ quiet = true })
     path = vim.fn.stdpath("data") .. "/scoper/" .. Util.cwd_hash(Path.key(State.root())) .. ".json"
     original = {
-      mkdir = vim.fn.mkdir,
+      mkdir = Util.ensure_directory,
       readfile = vim.fn.readfile,
-      copyfile = vim.uv.fs_copyfile,
+      open = vim.uv.fs_open,
       stat = vim.uv.fs_stat,
       notify = vim.notify,
     }
@@ -31,8 +32,8 @@ describe("Scoper state I/O recovery", function()
   end)
 
   after_each(function()
-    vim.fn.mkdir, vim.fn.readfile = original.mkdir, original.readfile
-    vim.uv.fs_copyfile, vim.uv.fs_stat = original.copyfile, original.stat
+    Util.ensure_directory, vim.fn.readfile = original.mkdir, original.readfile
+    vim.uv.fs_open, vim.uv.fs_stat = original.open, original.stat
     vim.notify = original.notify
     vim.api.nvim_del_autocmd(autocmd)
     vim.env.XDG_DATA_HOME = old_data
@@ -54,14 +55,14 @@ describe("Scoper state I/O recovery", function()
   )
 
   it("recovers from a mkdir exception without losing the unsaved session change", function()
-    vim.fn.mkdir = function()
+    Util.ensure_directory = function()
       error("permission denied")
     end
     assert.has_no.errors(function()
       State.add_paths("src")
     end)
     assert.is_false(State.save())
-    vim.fn.mkdir = original.mkdir
+    Util.ensure_directory = original.mkdir
     assert.is_true(State.save())
     State.load({ quiet = true })
     assert.same({ "src" }, State.active_scope().include)
@@ -110,26 +111,54 @@ describe("Scoper state I/O recovery", function()
   it("preserves corrupt data when its backup cannot be created", function()
     State.save()
     vim.fn.writefile({ "{ precious broken JSON" }, path)
-    vim.uv.fs_copyfile = function()
+    vim.uv.fs_open = function()
       return nil, "permission denied", "EACCES"
     end
     State.load({ quiet = true })
     State.add_paths("temporary")
     assert.is_false(State.save())
     assert.same({ "{ precious broken JSON" }, vim.fn.readfile(path))
-    vim.uv.fs_copyfile = original.copyfile
+    vim.uv.fs_open = original.open
     State.load({ quiet = true })
-    assert.equals(1, #vim.fn.glob(path .. ".corrupt-*", false, true))
+    assert.equals(1, #Files.backups(path))
     assert.is_true(State.save())
+  end)
+
+  it("backs up a JSON prefix with a raw NUL and trailing bytes", function()
+    State.add_paths("src")
+    local corrupt = { '{"scopes":{"lost":{}}}\ntrailing' }
+    vim.fn.writefile(corrupt, path, "b")
+    State.load({ quiet = true })
+    local backups = Files.backups(path)
+    assert.equals(1, #backups)
+    assert.same(corrupt, vim.fn.readfile(backups[1], "b"))
+  end)
+
+  it("backs up the bytes it read when another editor replaces the corrupt store", function()
+    State.save()
+    local corrupt = { "{ truncated\r", "\n", "" }
+    vim.fn.writefile(corrupt, path, "b")
+    local replacement = { '{"scopes":{"default":{"include":["their-edit"]}}}' }
+    vim.uv.fs_open = function(file, ...)
+      if file:find(".corrupt-", 1, true) then assert(Util.atomic_write(path, replacement)) end
+      return original.open(file, ...)
+    end
+    State.load({ quiet = true })
+    vim.uv.fs_open = original.open
+    local backups = Files.backups(path)
+    assert.equals(1, #backups)
+    assert.same(corrupt, vim.fn.readfile(backups[1], "b"))
+    assert.is_false(State.save())
+    assert.same(replacement, vim.fn.readfile(path))
   end)
   it("retains an unsaved clear when a forced reload cannot read a replacement", function()
     State.add_paths("src")
     State.add_excludes("vendor")
-    vim.fn.mkdir = function()
+    Util.ensure_directory = function()
       error("cannot save")
     end
     assert.is_false(State.clear_active().persisted)
-    vim.fn.mkdir = original.mkdir
+    Util.ensure_directory = original.mkdir
     vim.fn.writefile({ '{"schema_version":99}' }, path)
     local before = changed
     local result = State.reload({ force = true })
@@ -147,7 +176,7 @@ describe("Scoper state I/O recovery", function()
     State.add_paths("src")
     vim.fn.writefile({}, path)
     State.reload()
-    local backups = vim.fn.glob(path .. ".corrupt-*", false, true)
+    local backups = Files.backups(path)
     assert.equals(1, #backups)
     assert.equals(0, original.stat(backups[1]).size)
     assert.same({}, State.active_scope().include)
@@ -158,7 +187,7 @@ describe("Scoper state I/O recovery", function()
     for index, json in ipairs({ "[]", '["unexpected", "array"]' }) do
       vim.fn.writefile({ json }, path)
       State.load({ quiet = true })
-      local backups, preserved = vim.fn.glob(path .. ".corrupt-*", false, true), {}
+      local backups, preserved = Files.backups(path), {}
       assert.equals(index, #backups)
       for _, backup in ipairs(backups) do
         preserved[table.concat(vim.fn.readfile(backup), "\n")] = true
@@ -168,7 +197,7 @@ describe("Scoper state I/O recovery", function()
     -- An empty object is valid and must not be confused with an empty array.
     vim.fn.writefile({ "{}" }, path)
     State.load({ quiet = true })
-    assert.equals(2, #vim.fn.glob(path .. ".corrupt-*", false, true))
+    assert.equals(2, #Files.backups(path))
     State.add_paths("recovered")
     assert.is_true(State.save())
     State.load({ quiet = true })

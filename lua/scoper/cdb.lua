@@ -48,16 +48,29 @@ local function stale_result()
   return { info = "compile_commands.json changed while filtering", stale_source = true }
 end
 
--- Verify only while publishing/reusing an object, not on warm cache hits.
+-- Bound GC work to the size of this job and respect the host's GC setting.
+function M.step_gc(size)
+  if collectgarbage("isrunning") then
+    collectgarbage("step", math.min(4096, math.ceil(size / 1024)))
+  end
+end
+
+local function read_file(path, size)
+  local fd = vim.uv.fs_open(path, "r", 0)
+  if not fd then return nil end
+  local content = vim.uv.fs_read(fd, size, 0)
+  vim.uv.fs_close(fd)
+  if content and #content == size then return content end
+end
+
 -- A stat sandwich prevents recording a newer file's identity for older bytes.
-local function intact_object(path, digest, max_size)
+local function intact_object(path, expected)
   local before = M.stamp(path)
-  if not before or before.size > max_size then return nil end
-  local ok, content = pcall(function()
-    return table.concat(vim.fn.readfile(path), "\n")
-  end)
+  if not before or before.size ~= #expected + 1 then return nil end
+  local bytes = read_file(path, before.size)
+  if not bytes or bytes:sub(-1) ~= "\n" or bytes:find(expected, 1, true) ~= 1 then return nil end
   local after = M.stamp(path)
-  if ok and M.same_stamp(before, after) and vim.fn.sha256(content) == digest then return after end
+  if M.same_stamp(before, after) then return after end
 end
 
 -- ---------------------------------------------------------------------------
@@ -69,16 +82,35 @@ end
 -- relative `file` (some generators do) classify correctly. Absolute `file`
 -- values are passed through unchanged.
 -- ---------------------------------------------------------------------------
-function M.filter(entries, in_scope)
-  local kept = {}
+function M.filter(entries, in_scope, project_root)
+  local kept, directory_cache = {}, {}
+  local last_file, last_directory, keep
   for _, e in ipairs(entries) do
-    local file = e.file
-    if type(file) == "string" then
-      if type(e.directory) == "string" then file = Path.absolute(file, e.directory) end
-      if in_scope(file) then table.insert(kept, e) end
+    if type(e.file) == "string" then
+      -- Adjacent compile variants often share a translation unit. Membership
+      -- depends only on its path and the fixed scope, independent of argv.
+      if e.file ~= last_file or e.directory ~= last_directory then
+        local file = e.file
+        if type(e.directory) == "string" then
+          file = Path.absolute(file, e.directory, nil, directory_cache)
+        end
+        if project_root and not Path.is_absolute(file) then
+          file = Path.absolute(file, project_root)
+        end
+        last_file, last_directory, keep = e.file, e.directory, in_scope(file)
+      end
+      if keep then kept[#kept + 1] = e end
     end
   end
   return kept
+end
+
+local function string_list(values)
+  if not vim.islist(values) then return false end
+  for _, value in ipairs(values) do
+    if type(value) ~= "string" then return false end
+  end
+  return true
 end
 
 -- Why `entries` isn't a JSON Compilation Database, or nil if it is: a list
@@ -92,17 +124,7 @@ function M.invalid(entries)
     if type(e.file) ~= "string" or type(e.directory) ~= "string" then
       return ("entry %d has no file or directory"):format(i)
     end
-    local args = e.arguments
-    if
-      type(e.command) ~= "string"
-      and not (
-        vim.islist(args)
-        and #vim.tbl_filter(function(a)
-            return type(a) ~= "string"
-          end, args)
-          == 0
-      )
-    then
+    if type(e.command) ~= "string" and not string_list(e.arguments) then
       return ("entry %d has neither a command nor a list of arguments"):format(i)
     end
   end
@@ -125,18 +147,30 @@ end
 -- ---------------------------------------------------------------------------
 function M.run(job)
   if source_changed(job) then return stale_result() end
-  local ok, entries = pcall(function()
-    return vim.json.decode(table.concat(vim.fn.readfile(job.cc), "\n"))
-  end)
+  local ok, entries = false, nil
+  do
+    local contents = read_file(job.cc, job.meta.source.size)
+    if contents and not contents:find("\0", 1, true) then
+      if contents:sub(1, 3) == "\239\187\191" then contents = contents:sub(4) end
+      ok, entries = pcall(vim.json.decode, contents)
+    end
+  end
+  if source_changed(job) then return stale_result() end
   if not ok or type(entries) ~= "table" then
     return { info = "compile_commands.json is not valid JSON" }
   end
   local bad = M.invalid(entries)
   if bad then return { info = "compile_commands.json is not a compilation database: " .. bad } end
 
-  local kept = job.kind == "copy" and entries
-    or M.filter(entries, Scope.compile(job.scope, job.root))
-  local encoded = vim.json.encode(kept)
+  local total = #entries
+  if job.kind ~= "copy" then
+    entries = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
+  end
+  local kept = #entries
+  if kept < total then M.step_gc(job.meta.source.size * (total - kept) / total) end
+  -- Workers run in separate Lua processes with different table iteration orders.
+  -- Canonicalize object keys so identical commands reuse the same object.
+  local encoded = vim.json.encode(entries, { sort_keys = true })
   -- Did the database clangd will read actually change? Source-database
   -- edits affecting only entries outside this scope rewrite nothing, so
   -- automatic reload can skip restarting clangd. Different scope contents
@@ -150,7 +184,7 @@ function M.run(job)
   local out_path = result_dir .. "/compile_commands.json"
   if source_changed(job) then return stale_result() end
 
-  local made, mkdir_error = pcall(vim.fn.mkdir, result_dir, "p")
+  local made, mkdir_error = Util.ensure_directory(result_dir)
   if not made then
     return {
       info = "cannot create filter cache: " .. tostring(mkdir_error),
@@ -162,20 +196,22 @@ function M.run(job)
   -- Other editors/clangd must not observe a partially written database. Actual
   -- filesystem notifications vary by platform; correctness relies on complete
   -- publication and generation checks, not a particular watcher event sequence.
-  local out_stamp = intact_object(out_path, digest, #encoded + 1)
+  local out_stamp = intact_object(out_path, encoded)
   if not out_stamp then
     local ok_w, w_err = Util.atomic_write(out_path, { encoded })
-    if not ok_w then
+    -- Windows can refuse replacement while a peer has the winning object open.
+    -- Reuse it only after verifying the complete bytes and generation.
+    out_stamp = intact_object(out_path, encoded)
+    if not ok_w and not out_stamp then
       return {
         info = "filter " .. w_err,
         warn = "Scoper: failed to install filtered compile_commands: " .. w_err,
       }
     end
-    out_stamp = intact_object(out_path, digest, #encoded + 1)
     if not out_stamp then
       return {
         info = "filtered database changed during publication",
-        warn = "Scoper: filter cache publication failed verification",
+        stale_output = true,
       }
     end
   end
@@ -186,7 +222,7 @@ function M.run(job)
   local meta = vim.tbl_extend(
     "force",
     job.meta,
-    { digest = digest, out_stamp = out_stamp, kept = #kept, total = #entries }
+    { digest = digest, out_stamp = out_stamp, kept = kept, total = total }
   )
   Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { vim.json.encode(meta) })
 
@@ -197,10 +233,10 @@ function M.run(job)
     out_stamp = out_stamp,
     reason = job.kind == "copy" and "selected" or "filtered",
     source = job.cc,
-    kept = #kept,
-    total = #entries,
+    kept = kept,
+    total = total,
     context = job.context,
-    info = ("%d/%d entries kept → %s"):format(#kept, #entries, out_path),
+    info = ("%d/%d entries kept → %s"):format(kept, total, out_path),
     changed = changed,
   }
 end

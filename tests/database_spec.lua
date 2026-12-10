@@ -42,6 +42,27 @@ describe("compilation database selection", function()
       }, {}).path
     )
   end)
+  it("probes each candidate once and discovers filesystem changes on the next lookup", function()
+    local first = root .. "/first.json"
+    local nested = put(root .. "/build/compile_commands.json")
+    local opts = { candidates = { first, "build" } }
+    local stat, probes = vim.uv.fs_stat, {}
+    vim.uv.fs_stat = function(path)
+      probes[#probes + 1] = path
+      return stat(path)
+    end
+    local ok, result = pcall(Database.resolve, root, opts, {})
+    vim.uv.fs_stat = stat
+    assert.is_true(ok)
+    assert.same({ first, root .. "/build", nested }, probes)
+    assert.equals(nested, result.path)
+
+    put(first)
+    assert.equals(first, Database.resolve(root, opts, {}).path)
+    vim.fn.delete(first)
+    assert.equals(nested, Database.resolve(root, opts, {}).path)
+  end)
+
   it("uses only the configured candidate list, including an empty list", function()
     put(root .. "/compile_commands.json")
     assert.is_nil(Database.resolve(root, { candidates = {} }, {}).path)
@@ -110,4 +131,25 @@ describe("compilation database selection", function()
       assert.equals(selected, result.path)
     end
   )
+end)
+
+describe("CDB file resolution across build directories", function()
+  it("matches uncached resolution for repeated, alternating and relative directories", function()
+    local path = require("scoper.path")
+    local root = path.normalize(vim.fn.getcwd())
+    local entries, expected = {}, {}
+    for _, dir in ipairs({ root .. "/a", root .. "/a", root .. "/b", "relative", root .. "/a" }) do
+      for _, file in ipairs({ "../src/a.c", "b.c", root .. "/fixed.c" }) do
+        entries[#entries + 1] = { directory = dir, file = file }
+        expected[#expected + 1] = path.absolute(path.absolute(file, dir), root)
+      end
+    end
+    local paths = {}
+    local kept = require("scoper.cdb").filter(entries, function(file)
+      paths[#paths + 1] = file
+      return true
+    end, root)
+    assert.same(expected, paths)
+    assert.same(entries, kept)
+  end)
 end)

@@ -340,6 +340,24 @@ describe("Scoper compilation integration policy", function()
     assert.equals("previous command", LSP._applied_cmd)
   end)
 
+  it("drops a pending startup if the buffer is renamed before preparation completes", function()
+    local pending
+    LSP._filter_async = function(cb)
+      pending = cb
+    end
+    mode("selected", { lsp = { startup = "prepare" } })
+    local buf = vim.api.nvim_create_buf(false, true)
+    vim.api.nvim_buf_set_name(buf, root .. "/src/a.c")
+    local attached = false
+    vim.lsp.config.clangd.root_dir(buf, function()
+      attached = true
+    end)
+    vim.api.nvim_buf_set_name(buf, root .. "-other/src/a.c")
+    pending(root .. "/prepared", "ready", true)
+    assert.is_false(attached)
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
   it("does not attach to an unfiltered database when exclude-only preparation fails", function()
     State.clear_active()
     State.add_excludes("other.c")
@@ -439,6 +457,42 @@ describe("Scoper compilation integration policy", function()
     status.selection.path = "changed"
     assert.equals(root .. "/compile_commands.json", LSP.status().selection.path)
   end)
+  it("revalidates a shared result after an earlier waiting buffer changes builds", function()
+    local pending = {}
+    LSP._filter_async = function(cb)
+      pending[#pending + 1] = cb
+    end
+    mode("selected", { lsp = { startup = "prepare" } })
+    local alternate = root .. "/alternate"
+    vim.fn.mkdir(alternate, "p")
+    vim.fn.writefile({ "[]" }, alternate .. "/compile_commands.json")
+    local gate = vim.lsp.config.clangd.root_dir
+    local attached, buffers = {}, {}
+    for i = 1, 2 do
+      local buf = vim.api.nvim_create_buf(false, true)
+      buffers[i] = buf
+      vim.api.nvim_buf_set_name(buf, root .. "/src/" .. i .. ".c")
+      gate(buf, function()
+        attached[i] = LSP._cmd[2]
+        if i == 1 then State.set_database(alternate) end
+      end)
+    end
+    local pipeline = require("scoper.pipeline")
+    local context, selection = pipeline.context_key()
+    assert.equals(1, #pending)
+    pending[1](nil, "selected", false, false, nil, selection, context)
+    assert.equals("--compile-commands-dir=" .. root, attached[1])
+    assert.is_nil(attached[2])
+    assert.is_true(vim.wait(200, function()
+      return #pending == 2
+    end, 1))
+    pending[2](nil, "selected", false)
+    assert.equals("--compile-commands-dir=" .. alternate, attached[2])
+    for _, buf in ipairs(buffers) do
+      vim.api.nvim_buf_delete(buf, { force = true })
+    end
+  end)
+
   it("coalesces preparation for simultaneous buffers", function()
     local pending, runs, delivered = nil, 0, 0
     LSP._filter_async = function(cb)
@@ -574,6 +628,43 @@ describe("Scoper compilation integration policy", function()
     vim.api.nvim_buf_delete(new_buf, { force = true })
     vim.fn.chdir(root)
     vim.fn.delete(other, "rf")
+  end)
+
+  it("recovers stopped buffers after reconfiguring the same managed project", function()
+    mode("selected")
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, root .. "/src/a.c")
+    vim.bo[buf].filetype = "c"
+    local stopping, alive = false, true
+    local client = { id = 42, root_dir = root, attached_buffers = { [buf] = true } }
+    client.is_stopped = function()
+      return stopping
+    end
+    client.stop = function()
+      stopping = true
+    end
+    vim.lsp.get_clients = function(filter)
+      return alive and not (filter and filter.bufnr) and { client } or {}
+    end
+    vim.lsp.get_client_by_id = function()
+      return alive and client or nil
+    end
+    LSP._timing = { poll = 1, grace = 10, kill = 10 }
+    LSP._applied_cmd = nil
+    LSP.reload_clangd({ auto = true })
+    assert.is_true(stopping)
+    mode("selected", { lsp = { extra_args = { "--log=verbose" } } })
+    alive = false
+    local targets
+    LSP._reattach = function(bufs)
+      targets = bufs
+    end
+    assert.is_true(vim.wait(200, function()
+      return targets ~= nil
+    end, 1))
+    assert.are.same({ buf }, targets)
+    assert.is_true(vim.tbl_contains(LSP._cmd, "--log=verbose"))
+    vim.api.nvim_buf_delete(buf, { force = true })
   end)
   it(
     "replaces both joined and separate database flags without dropping unrelated arguments",

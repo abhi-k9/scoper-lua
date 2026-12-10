@@ -51,8 +51,28 @@ end
 --
 -- Does NOT touch the filesystem (no stat, no realpath). Pure string work.
 -- ---------------------------------------------------------------------------
+-- Generated compilation databases often repeat fully qualified source paths.
+-- Ordinary absolute paths need no component-by-component normalization. Leave
+-- dot-prefixed components, roots, and UNC/device prefixes to vim.fs.normalize.
+local function plain_absolute(path)
+  if M.is_windows then
+    if not path:match("^%a:[/\\]") then return nil end
+    path = path:sub(1, 1):lower() .. path:sub(2):gsub("\\", "/")
+  elseif path:sub(1, 1) ~= "/" then
+    return nil
+  end
+  if path:sub(-1) ~= "/" and not path:find("//", 1, true) and not path:find("/.", 1, true) then
+    return path
+  end
+end
+
 function M.normalize(path, opts)
   if not path or path == "" then return "" end
+
+  if not (opts and opts.expand_env) then
+    local absolute = plain_absolute(path)
+    if absolute then return absolute end
+  end
 
   -- Neovim also expands the tilde in literal names such as "~draft".
   if path:sub(1, 1) == "~" and #path > 1 and path:sub(2, 2) ~= "/" then
@@ -169,11 +189,36 @@ end
 -- vim.fs.abspath can't do this alone: it only resolves against the process
 -- cwd, and leaves a root-relative "/src" without a drive.
 -- ---------------------------------------------------------------------------
-function M.absolute(path, base, opts)
+function M.absolute(path, base, opts, base_cache)
   if not path or path == "" then return "" end
+  -- A literal relative operand on POSIX can be normalized in one pass.
+  -- Keep home/environment expansion and drive-relative resolution below.
+  if
+    not M.is_windows
+    and base
+    and base:sub(1, 1) == "/"
+    and base:sub(-1) ~= "/"
+    and path:sub(1, 1) ~= "/"
+    and path:sub(1, 1) ~= "~"
+    and not (opts and opts.expand_env)
+  then
+    return M.normalize(base .. "/" .. path)
+  end
   local norm = M.normalize(path, opts)
   if M.is_absolute(norm) then return norm end
-  base = M.normalize(base or M.cwd())
+  -- CDB entries commonly share a working directory. A caller-owned one-entry
+  -- cache saves only its lexical normalization; drive-relative resolution below
+  -- still uses the current entry, and absolute files never touch the cache.
+  base = base or M.cwd()
+  if base_cache and base_cache.raw == base then
+    base = base_cache.normalized
+  else
+    local normalized = M.normalize(base)
+    if base_cache then
+      base_cache.raw, base_cache.normalized = base, normalized
+    end
+    base = normalized
+  end
   if M.is_windows then
     if norm:sub(1, 1) == "/" then return win_root(base) .. norm end
     local drive, rest = norm:match("^(%a:)(.*)$")
@@ -213,6 +258,13 @@ function M.key_under(c, p)
   return c:sub(1, #b) == b
 end
 
+-- Both paths are normalized and child is known to be under base. Use the
+-- separator already present on filesystem roots and preserve child spelling.
+function M.relative_under(child, base)
+  if #child == #base then return "." end
+  return child:sub(#boundary(base) + 1)
+end
+
 function M.is_under(child, parent)
   return M.key_under(M.key(child), M.key(parent))
 end
@@ -226,13 +278,46 @@ function M.relative(path, base)
   base = M.normalize(base or M.cwd())
   local c, p = cmp_key(path), cmp_key(base)
   if not M.key_under(c, p) then return path end
-  if c == p then return "." end
-  return path:sub(#boundary(p) + 1)
+  return M.relative_under(path, base)
 end
 
--- True if `s` uses glob syntax (an include that is a pattern, not a dir).
-function M.is_glob(s)
+function M.has_glob_syntax(s)
   return s:find("[%*%?%[{]") ~= nil
+end
+
+-- Given a normalized include, skip bracket components that already name a
+-- literal absolute path. A later wildcard still belongs to the expression.
+function M.first_glob(path)
+  local pos = path:find("[%*%?%[{]")
+  if not pos or not M.is_absolute(path) then return pos end
+  while pos and path:sub(pos, pos) == "[" do
+    local slash = path:find("/", pos, true)
+    local prefix = slash and path:sub(1, slash - 1) or path
+    if prefix:find("[%*%?{]", pos) or not Platform.uv.fs_stat(prefix) then break end
+    pos = slash and path:find("[%*%?%[{]", slash + 1)
+  end
+  return pos
+end
+
+-- Existing literal bracket components can change the meaning of an absolute
+-- include even when the stored pattern and compilation database are unchanged.
+function M.capture_brackets(includes)
+  local positions
+  for _, entry in ipairs(includes or {}) do
+    if entry:find("[", 1, true) then
+      local path = M.normalize(entry)
+      if M.is_absolute(path) then
+        positions = positions or {}
+        positions[entry] = M.first_glob(path) or 0
+      end
+    end
+  end
+  return positions
+end
+
+function M.is_glob(s)
+  if not s:find("[", 1, true) then return M.has_glob_syntax(s) end
+  return M.first_glob(M.normalize(s)) ~= nil
 end
 
 -- ---------------------------------------------------------------------------
@@ -271,9 +356,7 @@ local function compiled(pattern)
       }
     end
     glob_cache[pattern] = matcher
-    if not ok then
-      Platform.warn(("Scoper: invalid glob %q is ignored"):format(pattern))
-    end
+    if not ok then Platform.warn(("Scoper: invalid glob %q is ignored"):format(pattern)) end
   end
   return matcher
 end
@@ -281,16 +364,18 @@ end
 -- True if `pattern` is an exclude the matchers below can use: vim.glob
 -- parses it, and the forms exclude_matcher derives from it (trailing or
 -- leading slashes removed).
-function M.valid_glob(pattern)
-  if not pattern:find("[^/]") then return false end
-  for _, p in ipairs({ pattern, (pattern:gsub("/+$", "")), (pattern:gsub("^/+", "")) }) do
-    if not pcall(Platform.compile_glob, glob_source(p)) then return false end
-  end
-  return true
+local function parses_glob(pattern)
+  return (pcall(Platform.compile_glob, glob_source(pattern)))
 end
 
--- A scope resolves its include patterns to absolute paths once. Its matcher
--- receives already folded, absolute subjects from the same scope.
+function M.valid_glob(pattern)
+  if not pattern:find("[^/]") or not parses_glob(pattern) then return false end
+  if pattern:sub(-1) == "/" and not parses_glob((pattern:gsub("/+$", ""))) then return false end
+  return pattern:sub(1, 1) ~= "/" or parses_glob((pattern:gsub("^/+", "")))
+end
+
+-- Compile a path pattern for already-folded subjects. Scope matchers strip
+-- the literal search directory from both pattern and subject before matching.
 function M.absolute_glob(pattern)
   return compiled(cmp_key(pattern))
 end
@@ -338,12 +423,22 @@ local function rel_matcher(pat, anchored)
   local full, part = compiled(pat), compiled(trimmed)
   if full == false or part == false then return nil end
   local slashless = not anchored and not trimmed:find("/", 1, true)
+  if slashless then
+    return function(rel)
+      -- A trailing slash or a globstar can match the whole subject.
+      if full:match(rel) ~= nil then return true end
+      for component in rel:gmatch("[^/]+") do
+        if part:match(component) ~= nil then return true end
+      end
+      return false
+    end
+  end
   return function(rel)
     if full:match(rel) ~= nil then return true end
     local prefix
     for seg in rel:gmatch("[^/]+") do
       prefix = prefix and (prefix .. "/" .. seg) or seg
-      if part:match(slashless and seg or prefix) ~= nil then return true end
+      if part:match(prefix) ~= nil then return true end
     end
     return false
   end

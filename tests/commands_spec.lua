@@ -39,7 +39,7 @@ describe("scoper commands", function()
     vim.env.XDG_DATA_HOME = data
     vim.fn.mkdir(root .. "/src", "p")
     vim.fn.mkdir(root .. "/my dir", "p")
-    vim.fn.chdir(root)
+    vim.cmd.cd(vim.fn.fnameescape(root))
     vim.g.loaded_scoper = nil
     vim.cmd.runtime("plugin/scoper.lua")
     State.load()
@@ -52,7 +52,7 @@ describe("scoper commands", function()
 
   after_each(function()
     vim.notify = orig_notify
-    vim.fn.chdir(prev)
+    vim.cmd.cd(vim.fn.fnameescape(prev))
     vim.env.XDG_DATA_HOME = env
     vim.fn.delete(root, "rf")
     vim.fn.delete(data, "rf")
@@ -155,6 +155,15 @@ describe("scoper commands", function()
     vim.cmd("ScoperExclude **/my gen/**")
     assert.same({ "gen/**" }, vim.fn.getcompletion("ScoperRemoveExclude **/my g", "cmdline"))
     assert.are.same({ "build" }, vim.fn.getcompletion("ScoperRemoveExclude b", "cmdline"))
+  end)
+
+  it("completes database paths relative to the project under :lcd", function()
+    vim.fn.writefile({ "[]" }, root .. "/my dir/commands#1.json")
+    vim.cmd.lcd(vim.fn.fnameescape(root .. "/src"))
+    local matches = vim.fn.getcompletion([[ScoperDatabase my\ dir/com]], "cmdline")
+    assert.equals(1, #matches)
+    vim.cmd("ScoperDatabase " .. matches[1])
+    assert.equals(Path.normalize(root .. "/my dir/commands#1.json"), State.database())
   end)
 
   it(":ScoperDatabase selects literal paths independently and ! resets selection", function()

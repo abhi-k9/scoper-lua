@@ -2,9 +2,9 @@ name: Scoper reference behavior
 on:
   workflow_dispatch:
   push:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
   pull_request:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
 permissions:
   contents: read
 jobs:
@@ -36,7 +36,17 @@ jobs:
         if: runner.os == 'Linux'
         id: staging
         run: echo "directory=$HOME" >> "$GITHUB_OUTPUT"
+      - name: Install the pinned Neovim on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'nvim-win64.zip'
+          Invoke-WebRequest 'https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed') { throw 'Neovim checksum mismatch' }
+          Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
+          Join-Path $env:RUNNER_TEMP 'nvim-win64/bin' | Out-File -Append $env:GITHUB_PATH
       - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7
+        if: runner.os != 'Windows'
         env:
           TMPDIR: ${{ steps.staging.outputs.directory || runner.temp }}
         with:
@@ -69,6 +79,8 @@ jobs:
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
         run: nvim --headless --noplugin -u NONE -l tests/run.lua
+      - name: Require deterministic publication from the extracted plugin
+        run: python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
       - name: Build and exercise the standalone executable
         shell: bash
         run: |

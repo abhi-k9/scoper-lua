@@ -1,6 +1,4 @@
 local Json = require("cli.json")
-local Path = require("scoper.path")
-local Scope = require("scoper.scope")
 local M = {}
 local version = { version = "0.1.0", protocols = { 1 }, capabilities = { "scope.match", "scope.query" } }
 local usage = [[Usage: scoper version [--json]
@@ -36,6 +34,8 @@ local function execute(request)
   if request.op ~= "scope.match" and request.op ~= "scope.query" then
     fail("unknown operation", "unsupported_operation")
   end
+  local Path = require("scoper.path")
+  local Scope = require("scoper.scope")
   path_value(request.project_root, "project_root")
   local root = Path.normalize(request.project_root)
   if not Path.is_absolute(root) then fail("project_root must be absolute") end

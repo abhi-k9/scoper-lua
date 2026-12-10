@@ -65,12 +65,24 @@ def exercise(executable, reference, nvim):
         expected = json.loads(subprocess.check_output(
             [str(nvim), "--headless", "--noplugin", "-i", "NONE", "-u", "NONE", "-l",
              str(ORACLE), str(reference / "scoper.nvim"), str(source)], cwd=base, timeout=25))
-        for request, answer in zip(requests, expected, strict=True):
+        assert len(expected) == len(requests), "oracle response count differs"
+        for request, answer in zip(requests, expected):
             response = call(cmd, json.dumps(request).encode())
             assert response == dict(protocol=1, id=request["id"], ok=True, result=answer), (request, response, answer)
 
         for data in (b"[]", b"{}", b"{", b" " * (1024 * 1024 + 1)):
             assert not call(cmd, data, 2)["ok"]
+        for invalid_id in (b"\xff", b"\xc0\xaf", b"\xed\xa0\x80", b"\xf4\x90\x80\x80"):
+            payload = json.dumps(dict(requests[0], id="ID")).encode().replace(b'"ID"', b'"' + invalid_id + b'"')
+            assert call(cmd, payload, 2)["error"]["code"] == "invalid_json"
+        bracket = base / "external[ab]"
+        bracket.mkdir()
+        definition = dict(include=[str(bracket / "**" / "*.cpp")], exclude=[])
+        request = dict(requests[0], input=dict(
+            snapshot=dict(enabled=True, definition=definition),
+            paths=[str(bracket / "x.cpp"), str(base / "externala" / "x.cpp")],
+        ))
+        assert call(cmd, json.dumps(request).encode())["result"]["matches"] == [True, False]
         bad = dict(requests[0], protocol=2)
         assert call(cmd, json.dumps(bad).encode(), 2)["error"]["code"] == "unsupported_protocol"
         cold = []

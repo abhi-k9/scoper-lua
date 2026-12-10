@@ -1,3 +1,4 @@
+local Files = dofile("tests/fixtures/files.lua")
 local State = require("scoper.state")
 local Pickers = require("scoper.pickers")
 local Path = require("scoper.path")
@@ -41,7 +42,7 @@ describe("shared scope queries in pickers", function()
   end)
 
   local function save_external_change(update)
-    local path = assert(vim.fn.glob(vim.fn.stdpath("data") .. "/scoper/*.json", false, true)[1])
+    local path = Files.state_file()
     local contents = vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
     update(contents)
     assert.is_true(require("scoper.util").atomic_write(path, { vim.json.encode(contents) }))

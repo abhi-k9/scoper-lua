@@ -380,10 +380,11 @@ function M.show()
     "Selected database: " .. tostring(snapshot.database or "automatic/configured"),
   })
   if snapshot.lsp then
+    local selection = snapshot.lsp.selection or {}
     vim.list_extend(lines, {
       "LSP mode: " .. tostring(snapshot.lsp.mode),
       "Database source: "
-        .. tostring(snapshot.lsp.source or snapshot.lsp.database or "native discovery"),
+        .. tostring(snapshot.lsp.source or selection.path or selection.reason or "native discovery"),
       "LSP status: " .. tostring(snapshot.lsp.reason or snapshot.lsp.info or "ready"),
     })
   end
@@ -432,7 +433,7 @@ function M.delete(names)
   if not names or (type(names) == "table" and #names == 0) then
     local context = State().context()
     UI().pick_many(State().scope_names(), { prompt = "Delete scope(s)" }, function(picked)
-      if #picked > 0 and same_context(context, false) then M.delete(picked) end
+      if #picked > 0 and same_context(context, true) then M.delete(picked) end
     end)
     return
   end
@@ -445,9 +446,16 @@ function M.delete(names)
   -- still fires per-iteration, so :ScoperDelete a b c d (where these
   -- are ALL the scopes) will delete the first three and report the
   -- fourth as "cannot delete the last scope".
+  local project = State().root()
   local deleted, errors, outcomes = {}, {}, {}
   for _, name in ipairs(names) do
-    local ok, err, result = State().delete_scope(name)
+    local ok, err, result
+    if State().root() == project then
+      ok, err, result = State().delete_scope(name)
+    else
+      err = "project changed during deletion"
+      result = { applied = false, persisted = false, reason = "project_changed", error = err }
+    end
     outcomes[#outcomes + 1] = { name = name, result = result }
     if ok then
       table.insert(deleted, name)

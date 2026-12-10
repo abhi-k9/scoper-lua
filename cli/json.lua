@@ -16,6 +16,9 @@ local function mark(value)
 end
 
 function M.decode(text)
+  local lpeg = require("lpeg")
+  local scalar = lpeg.utfR(0, 0xd7ff) + lpeg.utfR(0xe000, 0x10ffff)
+  assert((scalar^0 * -lpeg.P(1)):match(text), "invalid UTF-8")
   return mark(decode_value(text, nil, M.null, true))
 end
 

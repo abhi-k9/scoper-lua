@@ -232,10 +232,21 @@ end)
 describe("scoper.pickers with fzf-lua", function()
   local p, saved, got
 
-  -- Let Neovim handle its platform-specific shell flags and quoting (on
-  -- Windows 'shellcmdflag' can contain multiple flags such as /s /c).
+  -- fzf can execute in an ancestor when the project name contains expand()
+  -- syntax. Both command forms must still return the same project-relative rows.
+  local function ancestor_cwd(cwd)
+    local project = Path.normalize(p.root)
+    if project:find("[$*`?%[{]") then
+      assert.is_true(Path.is_under(project, cwd))
+      assert.is_nil(cwd:find("[$*`?%[{]"))
+      return true
+    end
+    assert.equals(project, cwd)
+    return false
+  end
+
   local function run_files(opts)
-    assert.equals(Path.normalize(p.root), opts.cwd)
+    ancestor_cwd(opts.cwd)
     local cwd, local_dir = vim.fn.getcwd(), vim.fn.haslocaldir()
     vim.cmd.lcd(vim.fn.fnameescape(opts.cwd))
     local ok, files = pcall(vim.fn.systemlist, opts.cmd)
@@ -243,9 +254,13 @@ describe("scoper.pickers with fzf-lua", function()
     vim.cmd[local_dir == 0 and "cd" or "lcd"](vim.fn.fnameescape(cwd))
     assert.is_true(ok, files)
     assert.equals(0, code, table.concat(files, "\n"))
-    return vim.tbl_map(function(file)
-      return Path.normalize(file)
-    end, files)
+    local rows = {}
+    for _, file in ipairs(files) do
+      if not opts.fn_transform or opts.fn_transform(file, opts) then
+        rows[#rows + 1] = Path.relative(Path.absolute(file, opts.cwd), Path.normalize(p.root))
+      end
+    end
+    return rows
   end
 
   local function escape(s)
@@ -258,6 +273,7 @@ describe("scoper.pickers with fzf-lua", function()
     saved = {
       fzf = package.loaded["fzf-lua"],
       libuv = package.loaded["fzf-lua.libuv"],
+      make_entry = package.loaded["fzf-lua.make_entry"],
       executable = vim.fn.executable,
     }
     got = {}
@@ -269,6 +285,11 @@ describe("scoper.pickers with fzf-lua", function()
         got.grep = opts
       end,
     }
+    package.loaded["fzf-lua.make_entry"] = {
+      file = function(line)
+        return line
+      end,
+    }
     package.loaded["fzf-lua.libuv"] = { shellescape = escape }
     vim.fn.executable = function(name)
       return name == "rg" and 1 or 0
@@ -277,6 +298,7 @@ describe("scoper.pickers with fzf-lua", function()
 
   after_each(function()
     package.loaded["fzf-lua"], package.loaded["fzf-lua.libuv"] = saved.fzf, saved.libuv
+    package.loaded["fzf-lua.make_entry"] = saved.make_entry
     vim.fn.executable = saved.executable
     teardown_project(p)
   end)
@@ -284,7 +306,10 @@ describe("scoper.pickers with fzf-lua", function()
   it("finds in the whole project while scoping is off", function()
     pickers.find()
     assert.are.equal(
-      "rg --files --color=never --hidden --follow" .. case .. " <--glob=!.git>",
+      "rg --files --color=never --hidden --follow"
+        .. case
+        .. " <--glob=!.git>"
+        .. (ancestor_cwd(got.files.cwd) and " -- " .. escape(Path.normalize(p.root)) or ""),
       got.files.cmd
     )
     assert.are.equal("Find [all]> ", got.files.prompt)
@@ -296,17 +321,30 @@ describe("scoper.pickers with fzf-lua", function()
     assert.are.equal(
       "rg --files --color=never --hidden --follow"
         .. case
-        .. " <--glob=!.git> <--glob=!**/gen/**> -- <src>",
+        .. " <--glob=!.git>"
+        .. (
+          ancestor_cwd(got.files.cwd) and " -- " .. escape(Path.normalize(p.root .. "/src"))
+          or " <--glob=!**/gen/**> -- <src>"
+        ),
       got.files.cmd
     )
   end)
 
   it("hands fd the excludes and the dirs when there is no ripgrep", function()
-    vim.fn.executable = function()
-      return 0
+    vim.fn.executable = function(name)
+      return name == "fd" and 1 or 0
     end
     State.set_enabled(true)
     pickers.find()
+    if ancestor_cwd(got.files.cwd) then
+      assert.equals(
+        "fd --color=never --type f --type l --hidden --follow --exclude <.git> -- . "
+          .. escape(Path.normalize(p.root .. "/src")),
+        got.files.cmd
+      )
+      assert.is_function(got.files.fn_transform)
+      return
+    end
     assert.is_nil(got.files.cmd)
     assert.are.equal(
       "--color=never --type f --type l --hidden --follow --exclude <.git> --exclude <**/gen/**>",
@@ -326,7 +364,8 @@ describe("scoper.pickers with fzf-lua", function()
     State.set_enabled(true)
     pickers.grep("-Wall")
     assert.are.equal("-Wall", got.grep.query)
-    assert.is_true(vim.endswith(got.grep.rg_opts, case .. " <--glob=!**/gen/**> -e"))
+    local ending = ancestor_cwd(got.grep.cwd) and " --with-filename -e" or " <--glob=!**/gen/**> -e"
+    assert.is_true(vim.endswith(got.grep.rg_opts, case .. ending))
     assert.are.same({ Path.normalize(p.root .. "/src") }, got.grep.search_paths)
   end)
 
@@ -340,7 +379,12 @@ describe("scoper.pickers with fzf-lua", function()
     State.add_excludes(Path.normalize(p.root) .. "/src/gen")
     State.set_enabled(true)
     pickers.grep()
-    assert.is_true(vim.endswith(got.grep.rg_opts, " <--glob=!**/gen/**> <--glob=!/src/gen> -e"))
+    if ancestor_cwd(got.grep.cwd) then
+      assert.is_function(got.grep.fn_transform)
+      assert.equals("-- " .. escape(Path.normalize(p.root .. "/src")), got.grep.filespec)
+    else
+      assert.is_true(vim.endswith(got.grep.rg_opts, " <--glob=!**/gen/**> <--glob=!/src/gen> -e"))
+    end
   end)
 
   it("keeps project-relative excludes after :lcd or :tcd", function()
@@ -350,10 +394,14 @@ describe("scoper.pickers with fzf-lua", function()
       vim.cmd[command](vim.fn.fnameescape(p.root .. "/src"))
       pickers.find()
       pickers.grep()
-      assert.are.equal(Path.normalize(p.root), got.files.cwd)
-      assert.are.equal(Path.normalize(p.root), got.grep.cwd)
-      assert.is_truthy(got.files.cmd:find("<src>", 1, true))
-      assert.is_truthy(got.files.cmd:find("<--glob=!src/gen>", 1, true))
+      assert.equals(got.files.cwd, got.grep.cwd)
+      if ancestor_cwd(got.files.cwd) then
+        assert.is_truthy(got.files.cmd:find(escape(Path.normalize(p.root .. "/src")), 1, true))
+        assert.is_nil(got.files.fn_transform(p.root .. "/src/gen/block.c", {}))
+      else
+        assert.is_truthy(got.files.cmd:find("<src>", 1, true))
+        assert.is_truthy(got.files.cmd:find("<--glob=!src/gen>", 1, true))
+      end
       vim.cmd.cd(vim.fn.fnameescape(p.root))
     end
   end)
@@ -373,6 +421,30 @@ describe("scoper.pickers with fzf-lua", function()
     assert.are.same({ "src/keep.c" }, run_files(opts))
     assert.is_false(State.is_in_scope(p.root .. "/src/gen/a.c"))
     vim.cmd.cd(vim.fn.fnameescape(p.root))
+  end)
+
+  it("visits nested operands once and still enters explicitly ignored roots", function()
+    if saved.executable("rg") ~= 1 then
+      pending("ripgrep is required")
+      return
+    end
+    local cwd = Path.normalize(p.root)
+    local ctx = { cwd = cwd, name = "overlap", excludes = {}, dirs = { cwd .. "/src" } }
+    for _, sub in ipairs({ "lib[1]", "ignored" }) do
+      local dir = cwd .. "/src/" .. sub
+      ctx.dirs[#ctx.dirs + 1] = dir
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "hit" }, dir .. "/a.c")
+    end
+    vim.fn.writefile({ "ignored/" }, cwd .. "/src/.ignore")
+    local opts = pickers._fzf_files_opts(ctx, vim.fn.shellescape)
+    local rows = run_files(opts)
+    local counts = {}
+    for _, row in ipairs(rows) do
+      counts[row] = (counts[row] or 0) + 1
+    end
+    assert.equals(1, counts["src/ignored/a.c"])
+    assert.equals(opts.cwd == cwd and 1 or 2, counts["src/lib[1]/a.c"])
   end)
 
   it("treats a leading-dash include as a directory, never a ripgrep option", function()
