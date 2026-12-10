@@ -1,6 +1,22 @@
 # Reference validation and performance
 
-## What ran
+## Extracted plugin review
+
+The same Linux x86-64 machine ran the shared-core branch at `1a74c8b` and the updated plugin at `3e82c35`, using Neovim 0.12.6 and ripgrep 15.2.0. Each revision ran 25 fresh editors on the 4,096-file fixture and seven on the 32,768-file fixture. Runs were sequential by revision. The fixtures include two compile commands per translation unit. Workloads with fewer duplicate paths or longer compiler arguments can produce different timings.
+
+| Median operation | 4,096 files before | 4,096 files after | 32,768 files before | 32,768 files after |
+|---|---:|---:|---:|---:|
+| Match every path, ms | 33.40 | 17.67 | 257.44 | 122.03 |
+| Cold synchronous prepare, ms | 128.91 | 46.13 | 1,291.27 | 476.23 |
+| Cold worker prepare, ms | 137.08 | 63.14 | 1,386.21 | 625.05 |
+| First warm prepare after a cold call, ms | 0.152 | 0.114 | 0.141 | 0.182 |
+| Parent peak RSS, MiB | 23.23 | 23.23 | 103.58 | 110.04 |
+
+The updated plugin produced one byte digest per fixture across synchronous, cached, worker and concurrent results. The branch previously produced 40 digests on the small fixture and 17 on the large one. All 20 concurrent writers succeeded for the updated plugin, and both source databases retained their original hashes in each run. The largest fixture used about 6.5 MiB more peak parent memory and its first warm cache hit took 0.041 ms longer. The JSON report includes p95 values, raw samples, tool versions and source revisions. [Before and after samples](../validation/linux-review.json)
+
+Run `python validation/baseline.py . --candidate --strict --runs 25 --pairs 8` for the small profile. Use `python validation/baseline.py . --candidate --strict --units 32768 --runs 7 --pairs 2` for the large profile. The historical measurements below characterize the original pinned implementation.
+
+## Historical reference runs
 
 Linux x86-64, kernel 6.18.57, glibc 2.41, four CPUs of cgroup quota, Python 3.12.14, upstream Neovim 0.12.6 release and ripgrep 15.2.0. The Neovim archive matched its release SHA-256. The source revision is `f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32`. Plenary resolved to `74b06c6c75e4eeb3108ec01852001636d85a932b`. The fixture driver itself uses the standard library and the reference plugin without Plenary or user configuration.
 
@@ -46,13 +62,13 @@ Each Linux sample launches a fresh editor with an empty Scoper cache and private
 | Warm CDB prepare, ms | 0.158 / 0.264 | 0.153 / 0.340 |
 | Parent process peak RSS, MiB | 23.06 / 23.06 | 101.12 / 101.21 |
 
-Scope capture and row matching are timed inside Neovim. The rg rows time backend stdout from launch, including consumption, before exact matcher/UI decoration. Native picker paint and per-keystroke UI latency are unmeasured. Worker time includes async dispatch, publication and callback. RSS is the process high-water mark and excludes simultaneously live child memory. A Scoper CLI does not exist yet. The empty-editor measurement is a reference for process costs, not a prediction of Lua or Rust startup. The p95 is nearest-rank; the seven-sample tail is the maximum. [Small samples](../validation/linux-baseline.json) · [Large samples](../validation/linux-large.json)
+Scope capture and row matching are timed inside Neovim. The rg rows time backend stdout from launch, including consumption, before exact matcher/UI decoration. Native picker paint and per-keystroke UI latency are unmeasured. Worker time includes async dispatch, publication and callback. RSS is the process high-water mark and excludes simultaneously live child memory. The historical timing run predates the standalone Scoper CLI. The empty-editor measurement is a reference for process costs, not a prediction of Lua or Rust startup. The p95 is nearest-rank; the seven-sample tail is the maximum. [Small samples](../validation/linux-baseline.json) · [Large samples](../validation/linux-large.json)
 
 ### Correctness findings
 
 On the small run, 14 of 16 concurrent callers succeeded, two received E739 while the other process created the directory, and every published object read back correctly. On the large run, four of four callers succeeded. Cold output varied across independent processes (20 distinct digests in 25 small runs, six in seven large runs). All complete kept rows and both source hashes matched expectations. Treat either failure of determinism or a rejected valid concurrent request as a defect for the new implementation. The baseline driver's `--strict` option enforces both. Ordinary baseline mode reports the known defects and fails on unexpected errors.
 
-On the first native Scoper matrix run, Ubuntu and Windows passed the pinned suite and generated fixture. The macOS reference suite failed with 71 failed assertions. Paths in failure output show the same temp root as `/var/folders/…` and `/private/var/folders/…` across tempname, cwd and buffer names. The repeat uses a physically spelled TMPDIR for the original suite. Preserve this first run as evidence of alias-sensitive behavior. Test distinct logical project identities separately from comparison of editor-returned aliases during extraction. [First native run](https://github.com/abhi-k9/scoper/actions/runs/46229920760)
+On the first native Scoper matrix run, Ubuntu and Windows passed the pinned suite and generated fixture. The macOS reference suite failed with 71 failed assertions. Paths in failure output show the same temp root as `/var/folders/…` and `/private/var/folders/…` across tempname, cwd and buffer names. The repeat uses a physically spelled TMPDIR for the original suite. Preserve this first run as evidence of alias-sensitive behavior. Test distinct logical project identities separately from comparison of editor-returned aliases during extraction. [First native run](https://github.com/abhi-k9/scoper-lua/actions/runs/46229920760)
 
 ## Proposed acceptance gates
 
@@ -64,4 +80,4 @@ Run reference and candidate on the same host/filesystem with equivalent fixtures
 - Standalone `version --json` process p95 ≤10 ms on this machine is an initial product target. For real scoped file/grep first result, compare both exact-result pipelines including dispatch and decoding. Budget one CLI startup plus 1.25× the reference first-candidate tail, initially about 15–16 ms on the small tree. Measure on native Windows/macOS and local/network disks before imposing machine-independent thresholds.
 - Replay real interactive picker queries while typing and switching scope with the same backend on both integrations. Record p50/p95 to first visible *eligible* result, dropped frames and canceled jobs. Proposed gate is ≤1.25× paired original p95, bounded concurrent jobs and zero obsolete results applied. Include an empty-result search and a query whose earliest candidates are all excluded.
 
-The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The strict publication gates above remain open. [Native matrix and job logs](https://github.com/abhi-k9/scoper/actions/runs/46230085803)
+The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The strict publication gates above remain open. [Native matrix and job logs](https://github.com/abhi-k9/scoper-lua/actions/runs/46230085803)

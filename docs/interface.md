@@ -1,6 +1,11 @@
-# Proposed CLI and protocol v1
+# CLI and protocol v1
 
-The command groups follow the existing user vocabulary. Keep short top-level commands for streaming operations. Reserve a single versioned stdin entry point for structured operations such as applying a captured overlay. All examples here describe a proposed interface.
+The packaged executable supports `help`, `version [--json]` and `api --protocol 1`. The API accepts one UTF-8 JSON object up to 1 MiB, with an absolute `project_root` and an optional string `id`. Supply paths as strings. The supported operations follow.
+
+- `scope.match` takes `input.snapshot` and `input.paths` and returns one boolean per path in order.
+- `scope.query` takes `input.snapshot` and returns `restricted`, `roots`, `excludes` and `missing`. Unrestricted queries return JSON null for `roots`. A restricted query can return an empty list when all selected roots are missing.
+
+Each snapshot requires `enabled` and a `definition` object with string arrays `include` and `exclude`. The batch membership request below is executable today. For the larger command surface, stream formats, migration rules and editor integrations, the table and remaining sections describe the proposed interface.
 
 | Command | Result |
 |---|---|

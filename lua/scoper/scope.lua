@@ -1,0 +1,263 @@
+-- Stateless scope compilation shared by state, search and the CDB worker.
+local Path = require("scoper.path")
+local Platform = require("scoper.platform")
+local M = {}
+
+function M.valid_name(name)
+  return type(name) == "string"
+    and name:match("^[%w_%-%.]+$") ~= nil
+    and name ~= "."
+    and name ~= ".."
+end
+
+function M.fallback_name(scopes)
+  if scopes.default then return "default" end
+  local first
+  for name in pairs(scopes) do
+    if not first or name < first then first = name end
+  end
+  return first
+end
+
+-- Only the include expression supplies glob syntax. Its project directory
+-- may itself contain brackets, so keep the literal ancestor out of the glob.
+local function include_region(entry, root, brackets)
+  if not Path.has_glob_syntax(entry) then return Path.absolute(entry, root) end
+  local pattern = Path.normalize(entry)
+  local first = (brackets and brackets[entry]) or Path.first_glob(pattern)
+  if not first or first == 0 then return Path.absolute(pattern, root) end
+  local prefix = pattern:sub(1, first - 1):match("^.*/")
+    or (Path.is_windows and pattern:match("^%a:"))
+    or ""
+  return Path.absolute(prefix == "" and "." or prefix, root), pattern:sub(#prefix + 1)
+end
+
+-- Inside the project, all admitting literal includes share one exclusion
+-- base. For large lists look up component-boundary prefixes instead of
+-- comparing every root with every candidate. Outside, overlapping roots
+-- still need separate exclusion checks relative to each admitting include.
+local function project_include_index(dirs, project)
+  if #dirs < 16 then return nil end
+  local roots = {}
+  for _, dir in ipairs(dirs) do
+    if Path.key_under(project, dir) then
+      return function()
+        return true
+      end
+    end
+    if Path.key_under(dir, project) then roots[Path.relative_under(dir, project)] = true end
+  end
+  return function(rel)
+    if roots[rel] then return true end
+    for slash in rel:gmatch("()/") do
+      if roots[rel:sub(1, slash - 1)] then return true end
+    end
+    return false
+  end
+end
+
+function M.compile(scope, cwd, already_absolute, brackets)
+  cwd = Path.normalize(cwd)
+  local includes = scope.include or {}
+  local aliases = {}
+  local function canonical(path)
+    return Path.expand_short(path, aliases)
+  end
+  local cwd_key = Path.fold(canonical(cwd))
+  local dirs, globs, excludes = {}, {}, {}
+  for _, entry in ipairs(includes) do
+    local region, pattern = include_region(entry, cwd, brackets)
+    if pattern then
+      local base = Path.fold(canonical(region))
+      local prefix = base:sub(-1) == "/" and base or base .. "/"
+      globs[#globs + 1] = { matcher = Path.absolute_glob(pattern), prefix = prefix }
+    else
+      dirs[#dirs + 1] = Path.fold(canonical(region))
+    end
+  end
+  local indexed = project_include_index(dirs, cwd_key)
+  -- A **/literal/** exclusion matches a complete directory component with a
+  -- following slash. A final file of the same name remains eligible. Compile
+  -- all other patterns through the general glob matcher.
+  local components = {}
+  for _, pat in ipairs(scope.exclude or {}) do
+    local component = pat:match("^%*%*/([%w_.-]+)/%*%*$")
+    if component then
+      components[Path.fold(component)] = true
+    else
+      if Path.is_absolute(pat) then pat = canonical(pat) end
+      local matcher = Path.exclude_matcher(pat)
+      if matcher then excludes[#excludes + 1] = matcher end
+    end
+  end
+  if next(components) then
+    excludes[#excludes + 1] = function(_, rel)
+      for component in rel:gmatch("([^/]+)/") do
+        if components[component] then return true end
+      end
+      return false
+    end
+  end
+
+  local unrestricted_includes = #includes == 0
+  local function allowed(key, rel)
+    for _, ex in ipairs(excludes) do
+      if ex(key, rel) then return false end
+    end
+    return true
+  end
+
+  local function match_absolute(path)
+    local key = Path.fold(canonical(path))
+    local project_rel = Path.key_under(key, cwd_key) and Path.relative_under(key, cwd_key)
+    if unrestricted_includes then return allowed(key, project_rel or key) end
+
+    -- Inside the project every include shares the same exclusion base. Outside,
+    -- an exclusion relative to ANY admitting include wins, regardless of order.
+    local included = false
+    if indexed and project_rel then
+      if indexed(project_rel) then return allowed(key, project_rel) end
+    else
+      for _, d in ipairs(dirs) do
+        if Path.key_under(key, d) then
+          if #excludes == 0 then return true end
+          if project_rel then return allowed(key, project_rel) end
+          -- An individual external file has its own name relative to its parent.
+          local rel = key == d and d:match("[^/]+$") or Path.relative_under(key, d)
+          if not allowed(key, rel) then return false end
+          included = true
+        end
+      end
+    end
+    for _, g in ipairs(globs) do
+      if g.matcher and key:sub(1, #g.prefix) == g.prefix then
+        local rel = key:sub(#g.prefix + 1)
+        if g.matcher:match(rel) ~= nil then
+          if #excludes == 0 then return true end
+          if project_rel then return allowed(key, project_rel) end
+          if not allowed(key, rel == "" and "." or rel) then return false end
+          included = true
+        end
+      end
+    end
+    return included
+  end
+
+  if already_absolute then return match_absolute end
+  local base_cache = {}
+  return function(path)
+    return match_absolute(Path.absolute(path, cwd, nil, base_cache))
+  end
+end
+
+-- Prove a directory cannot contain an admitted file without scanning it.
+-- Literal includes may overlap in either direction (ancestor or descendant).
+-- For globs, only their complete literal ancestor constrains the search region;
+-- everything below it remains uncertain. Exclusions always take precedence.
+function M.excluded_directory_matcher(scope, root, enabled)
+  if enabled == false then
+    return function()
+      return false
+    end
+  end
+  scope = scope or {}
+  local aliases = {}
+  local function key(path)
+    return Path.fold(Path.expand_short(Path.absolute(path, root), aliases))
+  end
+  root = Path.normalize(root)
+  local root_key = key(root)
+  local regions, seen = {}, {}
+  for _, entry in ipairs(scope.include or {}) do
+    local region = key(include_region(entry, root))
+    if not seen[region] then
+      regions[#regions + 1], seen[region] = region, true
+    end
+  end
+  local matches = M.compile({ include = {}, exclude = scope.exclude or {} }, root)
+  local descendants = {}
+  for _, pattern in ipairs(scope.exclude or {}) do
+    if pattern:sub(-3) == "/**" then
+      if Path.is_absolute(pattern) then pattern = Path.expand_short(pattern, aliases) end
+      descendants[#descendants + 1] = Path.exclude_matcher(pattern)
+    end
+  end
+  local function classify(path)
+    local directory = key(path)
+    -- Outside-root exclusion bases depend on which include admitted each file.
+    if directory == root_key or not Path.key_under(directory, root_key) then return false end
+    if not matches(path) then return true end
+    -- Match the trailing slash itself against the original /** pattern.
+    -- Trimming vendor/** to vendor would also hide nested vendor directories.
+    if #descendants > 0 then
+      local rel = Path.relative(directory, root_key)
+      for _, excludes in ipairs(descendants) do
+        if excludes(directory .. "/", rel .. "/") then return true end
+      end
+    end
+    if #regions == 0 then return false end -- empty includes admit everything
+    for _, region in ipairs(regions) do
+      if Path.key_under(directory, region) or Path.key_under(region, directory) then
+        return false
+      end
+    end
+    return true
+  end
+  -- Repeated redraws are table lookups. Bound memory for long-lived scopes;
+  -- paths beyond the cap still get the same result, without being memoized.
+  local cached, count = {}, 0
+  return function(path)
+    if type(path) ~= "string" then return false end
+    if cached[path] ~= nil then return cached[path] end
+    local result = classify(path)
+    if count < 4096 then
+      cached[path], count = result, count + 1
+    end
+    return result
+  end
+end
+
+local function everything()
+  return true
+end
+
+-- Search roots never require scanning a whole filesystem to expand a glob.
+-- The exact matcher is normative; adapters must not broaden these results.
+function M.query(scope, root, enabled)
+  scope = scope or {}
+  local includes = scope.include or {}
+  if enabled == false or (#includes == 0 and #(scope.exclude or {}) == 0) then
+    return {
+      roots = nil,
+      restricted = false,
+      in_scope = everything,
+      matches = everything,
+      excludes = {},
+      missing = {},
+    }
+  end
+  local matches = M.compile(scope, root)
+  local roots, missing, seen = {}, {}, {}
+  -- Empty includes admit every path; searches still start at the project root.
+  local search_entries = #includes == 0 and { "." } or includes
+  for _, entry in ipairs(search_entries) do
+    local path = include_region(entry, root)
+    local key = Path.fold(path)
+    if seen[key] == nil then
+      local stat = Platform.uv.fs_stat(path)
+      seen[key] = stat ~= nil and (stat.type == "directory" or stat.type == "file")
+      if seen[key] then roots[#roots + 1] = path end
+    end
+    if not seen[key] then missing[#missing + 1] = entry end
+  end
+  return {
+    roots = roots,
+    restricted = true,
+    in_scope = matches,
+    matches = matches,
+    excludes = Platform.copy(scope.exclude or {}),
+    missing = missing,
+  }
+end
+
+return M
