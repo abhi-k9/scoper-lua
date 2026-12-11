@@ -20,6 +20,8 @@ local match_prefix = P('{"type":"match","data":{')
   * ',"submatches":'
 local span = P('{"match":{"text":') * quoted * '},"start":'
 local finish_span = P(',"end":') * number * "}"
+-- Capture the whole submatches array for machine output and the first start
+-- offset separately. Ripgrep counts bytes from zero. Scoper columns start at one.
 local spans =
   C(P("[") * span * C(number) * finish_span * (P(",") * span * number * finish_span) ^ 0 * "]")
 local event = match_prefix * spans * "}}" * -P(1)
@@ -34,6 +36,8 @@ function M.begin(line)
 end
 function M.match(line, machine)
   local path, contents, lineno, submatches, start = event:match(line)
+  -- A 15-digit byte offset and its successor both fit exactly in binary64.
+  -- Returning nil hands unfamiliar layouts or larger offsets back to search.lua.
   if path and #start <= 15 then
     if not machine then
       return {

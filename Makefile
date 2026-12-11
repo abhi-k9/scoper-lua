@@ -9,8 +9,8 @@
 #   make format  — stylua reformat in-place
 #   make all     — lint + test
 #
-# Windows users without GNU make: see README "Testing" for the equivalent
-# direct nvim command — it's literally one line.
+# The README's "Build and test" section gives the direct Neovim command
+# for contributors running the suite without GNU make.
 
 NVIM      ?= nvim
 LUACHECK  ?= luacheck

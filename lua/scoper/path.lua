@@ -203,8 +203,9 @@ function M.absolute(path, base, opts, base_cache)
     and not (opts and opts.expand_env)
   then
     -- Compile databases repeat the same relative directory across many files.
-    -- Cache normalized parents for this caller; keep unusual final components
-    -- on the ordinary normalizer. A base change discards the old mapping.
+    -- Reuse normalized parents within one base. Cap the cache so projects with
+    -- a different directory for every file use bounded space. A final "." or
+    -- ".." still needs the ordinary normalizer.
     if base_cache and path:sub(1, 3) == "../" then
       local parent, leaf = path:match("^(.*)/([^/]+)$")
       if parent and leaf ~= "." and leaf ~= ".." then
@@ -441,6 +442,8 @@ local function rel_matcher(pat, anchored)
   local trimmed = pat:gsub("/+$", "")
   if trimmed == "" then return nil end
   if not anchored and pat:match("^[%w_.-]+$") then
+    -- Surround both strings with separators so "build" matches a whole
+    -- component, even at either end of the path, and leaves "rebuild" alone.
     local component = "/" .. pat .. "/"
     return function(rel)
       return ("/" .. rel .. "/"):find(component, 1, true) ~= nil

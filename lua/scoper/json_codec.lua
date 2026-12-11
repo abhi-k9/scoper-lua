@@ -1,6 +1,7 @@
--- Use the original JSON number spelling where binary64 cannot represent an
--- integer exactly. The private metatable distinguishes tokens from user data
--- with the same keys and survives both hosts' deep-copy operations.
+-- The encoder copies tagged JSON directly into its output. The state decoder
+-- tags large numbers, and CLI search tags complete, validated match records.
+-- The private metatable survives both hosts' deep copies and distinguishes a
+-- token from a user's ordinary object such as {"lexeme":"123"}.
 local M = {}
 local raw_token = {
   __tostring = function(value)

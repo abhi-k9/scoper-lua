@@ -43,6 +43,9 @@ local function grammar(capture)
       + P("[") * spaces * values * spaces * "]",
   })
 end
+-- The general reader uses this grammar twice. First locate the end of one
+-- record so Host.json.decode can validate it. For a retained record, run the
+-- capturing form over the original bytes to sort keys and keep number spellings.
 local boundary = grammar(false) * lpeg.Cp()
 local canonical = grammar(true) * -P(1)
 -- Common generator records have only the five standard string/argv fields.
@@ -57,6 +60,8 @@ local colon = spaces * ":" * spaces
 local key = C(P("command") + "directory" + "file" + "output")
 local field = P('"') * key * '"' * colon * C(quoted)
   + P('"') * C(P("arguments")) * '"' * colon * argv
+-- Ct collects alternating field names and JSON values, still quoted as they
+-- appeared in the source. Cp returns the byte position just after the object.
 local flat = P("{")
   * spaces
   * Ct(field * (spaces * "," * spaces * field) ^ 0)
@@ -117,9 +122,14 @@ function M.encode_file(path, classify, require_native, invalid)
         local entry, raw
         total = total + 1
         if standard then
+          -- The scope predicate needs only these two decoded paths. Keep command
+          -- strings and argv as JSON so filtering cannot rewrite compiler inputs.
           entry = { file = path_text(standard.file), directory = path_text(standard.directory) }
         else
           limit = boundary:match(data, pos)
+          -- A single compiler invocation can cross several reads. Retain its
+          -- unfinished bytes and grow the read size to avoid rescanning a long
+          -- argument list once for every fixed-size chunk.
           while not limit and not eof do
             more(math.max(CHUNK, #data - pos + 1))
             limit = boundary:match(data, pos)
@@ -138,6 +148,8 @@ function M.encode_file(path, classify, require_native, invalid)
             "compilation directory needs a native absolute path: " .. dir
           )
         end
+        -- Validate before filtering. A malformed row outside the active scope
+        -- must still fail preparation and leave the last published output usable.
         if not classify or classify(entry) then
           output[#output + 1] = standard and standard_json(standard)
             or assert(canonical:match(raw), "invalid JSON record")

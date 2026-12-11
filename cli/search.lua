@@ -102,6 +102,8 @@ local function run(root, args, separator, row, flush)
       watch:close()
     end
   end
+  -- A pipe read may contain many rows or end halfway through one. Flush
+  -- completed rows together so the first results are visible during the search.
   local function read_chunk(data)
     local bytes, start = carry .. data, 1
     while true do
@@ -179,6 +181,9 @@ function M.run(project, op, input, emit, flush, encoded_match)
     count = count + 1
     emit(data)
   end
+  -- Ripgrep groups matching lines after the file's begin event. Test the path
+  -- once there, so overlapping roots suppress the second visit to a file while
+  -- every match from its first visit is still emitted.
   local accept = false
   local function eligible(path)
     local key = seen and Path.key(path)
@@ -255,6 +260,8 @@ function M.run(project, op, input, emit, flush, encoded_match)
     if ok then
       first = next_root
     elseif (code == "E2BIG" or code == "ENAMETOOLONG") and next_root > first + 1 then
+      -- A spawn error occurs before any rows are emitted. Retrying from first
+      -- is safe here, whereas retrying a running child could duplicate results.
       single = true
     else
       fail(
