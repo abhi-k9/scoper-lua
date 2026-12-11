@@ -155,8 +155,12 @@ end
 -- another project's root the plain flags.
 local function spawn(dispatchers, config)
   local cmd = ours(config.root_dir) and M._cmd or base_clangd_cmd()
+  -- Match Neovim's argv launcher. In 0.13 the project root became the
+  -- default working directory. An explicit cmd_cwd wins on both versions.
+  local cwd = config.cmd_cwd
+  if not cwd and vim.fn.has("nvim-0.13") == 1 then cwd = config.root_dir end
   return vim.lsp.rpc.start(cmd, dispatchers, {
-    cwd = config.cmd_cwd,
+    cwd = cwd,
     env = config.cmd_env,
     detached = config.detached,
   })
@@ -244,9 +248,8 @@ end
 -- Only the `nvim.lsp.enable` augroup is re-fired. A bare `doautocmd
 -- FileType` would re-run EVERY FileType handler on every C/C++ buffer —
 -- treesitter.start, indentexpr, formatoptions, ufo, textobjects… — for
--- what is purely an LSP re-attach. Without that group clangd was started
--- some other way (nvim-lspconfig's legacy setup(), a manual
--- vim.lsp.start()), and only the user knows how to start it again.
+-- what is purely an LSP re-attach. The group is shared across servers.
+-- Check clangd itself before asking Neovim to attach it to these buffers.
 -- ---------------------------------------------------------------------------
 function M._reattach(bufs)
   local targets = {}
@@ -256,7 +259,7 @@ function M._reattach(bufs)
     end
   end
   if #targets == 0 then return end
-  if not pcall(vim.api.nvim_get_autocmds, { group = "nvim.lsp.enable" }) then
+  if not vim.lsp.is_enabled("clangd") then
     vim.notify(
       "Scoper LSP: clangd isn't started by vim.lsp.enable(); restart it yourself to apply the new config",
       vim.log.levels.WARN

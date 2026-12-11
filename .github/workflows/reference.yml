@@ -15,6 +15,12 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        neovim: [v0.12.0, v0.13.0]
+        include:
+          - neovim: v0.12.0
+            windows_sha256: 7e6d4ac6b22a46e89b0da3ac560635ee39c00081f14093a8851154fb260b7428
+          - neovim: v0.13.0
+            windows_sha256: 9d740f043722c2c400d36d8ca3fd2e56b8b4438c2dc52e4070111a91194537b8
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -28,6 +34,7 @@ jobs:
           path: reference
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.neovim == 'v0.12.0'
         with:
           repository: nvim-lua/plenary.nvim
           ref: 74b06c6c75e4eeb3108ec01852001636d85a932b
@@ -43,8 +50,8 @@ jobs:
         shell: pwsh
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'nvim-win64.zip'
-          Invoke-WebRequest 'https://github.com/neovim/neovim/releases/download/v0.12.6/nvim-win64.zip' -OutFile $archive
-          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '4e12b7103b601ffc8f25954b4da100f339faa73dccb69a5b135e897fa3d893ed') { throw 'Neovim checksum mismatch' }
+          Invoke-WebRequest 'https://github.com/neovim/neovim/releases/download/${{ matrix.neovim }}/nvim-win64.zip' -OutFile $archive
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne '${{ matrix.windows_sha256 }}') { throw 'Neovim checksum mismatch' }
           Expand-Archive $archive -DestinationPath $env:RUNNER_TEMP
           Join-Path $env:RUNNER_TEMP 'nvim-win64/bin' | Out-File -Append $env:GITHUB_PATH
       - uses: rhysd/action-setup-vim@febef33995d6649302e9d88dda81e071b68f16a7
@@ -53,7 +60,7 @@ jobs:
           TMPDIR: ${{ steps.staging.outputs.directory || runner.temp }}
         with:
           neovim: true
-          version: v0.12.6
+          version: ${{ matrix.neovim }}
       - name: Install the checksum-pinned ripgrep for native tests
         shell: python
         run: |
@@ -71,6 +78,7 @@ jobs:
         if: runner.os == 'macOS'
         run: python -c "import os,pathlib; print('TMPDIR=' + str(pathlib.Path(os.environ['TMPDIR']).resolve()))" >> "$GITHUB_ENV"
       - name: Run pinned plugin suite with preseeded Plenary
+        if: matrix.neovim == 'v0.12.0'
         working-directory: reference/scoper.nvim
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
@@ -81,6 +89,7 @@ jobs:
           python -c "import os,shutil; shutil.copytree('../../plenary', os.path.join(os.environ['XDG_CACHE_HOME'], 'nvim/config-tests/cache/nvim/test-deps/plenary.nvim'))"
           nvim --headless --noplugin -u NONE -l tests/run.lua
       - name: Cross-process C++ fixture
+        if: matrix.neovim == 'v0.12.0'
         run: python validation/baseline.py reference --units 128 --runs 3 --pairs 3
       - name: Run the extracted plugin suite
         env:
@@ -103,13 +112,14 @@ jobs:
           nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
           python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
       - name: Verify offline installation and byte-identical rebuild
+        if: matrix.neovim == 'v0.13.0'
         shell: bash
         run: |
           suffix=""
           if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
           python scripts/package.py --luvi "$RUNNER_TEMP/luvi$suffix" --output dist
       - name: Stage native release archive
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.neovim == 'v0.13.0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: scoper-${{ matrix.os }}

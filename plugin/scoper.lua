@@ -6,7 +6,6 @@
 -- lazy-required from inside scoper/init.lua.
 
 if vim.g.loaded_scoper == 1 then return end
-vim.g.loaded_scoper = 1
 
 local function cmd(name, fn, opts)
   vim.api.nvim_create_user_command(name, fn, opts or {})
@@ -17,6 +16,7 @@ end
 -- scoper.util so it's importable for tests (a local function in this
 -- plugin file would be invisible to require).
 local split_args = require("scoper.util").split_args
+vim.g.loaded_scoper = 1
 
 -- The candidates that start with the word being completed. Neovim doesn't
 -- filter what a Lua completion function returns.

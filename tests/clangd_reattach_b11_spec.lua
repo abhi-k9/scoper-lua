@@ -3,6 +3,7 @@ local State = require("scoper.state")
 
 describe("clangd restart targets", function()
   local buffers, hook
+  local is_enabled = vim.lsp.is_enabled
 
   local function buffer(name)
     local buf = vim.api.nvim_create_buf(true, false)
@@ -19,9 +20,13 @@ describe("clangd restart targets", function()
 
   before_each(function()
     buffers = {}
+    vim.lsp.is_enabled = function(name)
+      return name == "clangd"
+    end
   end)
 
   after_each(function()
+    vim.lsp.is_enabled = is_enabled
     if hook then vim.api.nvim_del_autocmd(hook) end
     hook = nil
     for _, buf in ipairs(buffers) do

@@ -1,4 +1,8 @@
 -- Neovim services for the shared storage and compilation database modules.
+-- Both editor entry points load this module before registering commands or
+-- opening project state. The standalone executable supplies its own host.
+if vim.fn.has("nvim-0.12") == 0 then error("Scoper requires Neovim 0.12 or newer", 0) end
+
 local M = {
   null = vim.NIL,
   lpeg = vim.lpeg,

@@ -70,6 +70,15 @@ local function flag(dir)
 end
 
 describe("scoper.lsp._reattach", function()
+  local is_enabled = vim.lsp.is_enabled
+  before_each(function()
+    vim.lsp.is_enabled = function(name)
+      return name == "clangd"
+    end
+  end)
+  after_each(function()
+    vim.lsp.is_enabled = is_enabled
+  end)
   it("re-fires ONLY the vim.lsp.enable FileType handlers on C-family buffers", function()
     local lsp_hits, other_hits = 0, 0
     -- vim.lsp.enable() normally owns this group; recreate it for the test.
@@ -128,7 +137,11 @@ describe("scoper.lsp._reattach", function()
   end)
 
   it("warns instead when clangd isn't started by vim.lsp.enable()", function()
-    pcall(vim.api.nvim_del_augroup_by_name, "nvim.lsp.enable")
+    -- Another server can own the shared FileType group while clangd is manual.
+    local g = vim.api.nvim_create_augroup("nvim.lsp.enable", { clear = true })
+    vim.lsp.is_enabled = function(name)
+      return name == "lua_ls"
+    end
     local buf = vim.api.nvim_create_buf(true, false)
     vim.bo[buf].filetype = "cpp"
     local orig, msg = vim.notify, nil
@@ -140,6 +153,7 @@ describe("scoper.lsp._reattach", function()
 
     vim.notify = orig
     assert.is_truthy(msg and msg:find("vim.lsp.enable", 1, true))
+    vim.api.nvim_del_augroup_by_id(g)
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 end)
@@ -781,10 +795,10 @@ describe("scoper.lsp clangd config", function()
   end)
 
   -- What the configured cmd starts for a client rooted at `root_dir`.
-  local function spawn(root_dir)
+  local function spawn(root_dir, cmd_cwd)
     local cmd = vim.lsp.config.clangd.cmd
     assert.is_function(cmd)
-    cmd({}, { root_dir = root_dir, cmd_cwd = root_dir })
+    cmd({}, { root_dir = root_dir, cmd_cwd = cmd_cwd })
     return started[#started]
   end
 
@@ -793,11 +807,18 @@ describe("scoper.lsp clangd config", function()
     lsp._apply(scoped)
     local mine = spawn(p.root .. "/src")
     assert.are.same(scoped, mine.cmd)
-    assert.equals(p.root .. "/src", mine.opts.cwd)
     assert.are.same(scoped, spawn(nil).cmd)
     local other = spawn(Path.is_windows and "z:/elsewhere" or "/elsewhere").cmd
     assert.equals("clangd", other[1])
     assert.is_false(vim.tbl_contains(other, "--compile-commands-dir=/cache/x"))
+  end)
+
+  it("keeps the native clangd working directory and honors an explicit override", function()
+    lsp._apply({ "clangd" })
+    local expected = vim.fn.has("nvim-0.13") == 1 and p.root or nil
+    assert.equals(expected, spawn(p.root).opts.cwd)
+    assert.equals(p.root .. "/src", spawn(p.root, p.root .. "/src").opts.cwd)
+    assert.is_nil(spawn(nil).opts.cwd)
   end)
 
   it("uses the newest cmd for a clangd started later", function()
