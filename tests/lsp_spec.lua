@@ -52,6 +52,15 @@ local function teardown_project(p)
   end
 end
 
+-- The capability probe is synchronous. Only intercept the asynchronous
+-- worker launch so call counts track database jobs on either transport.
+local function worker_stub(original, run_job)
+  return function(cmd, opts, callback)
+    if not callback then return original(cmd, opts) end
+    return run_job(cmd, callback)
+  end
+end
+
 local function read_json(file)
   return vim.json.decode(table.concat(vim.fn.readfile(file), "\n"))
 end
@@ -454,14 +463,14 @@ describe("scoper.lsp filtered compile_commands", function()
 
   it("retries a source changed after worker completion before delivering the result", function()
     local original, calls, delivered, result = vim.system, 0, 0, nil
-    vim.system = function(cmd, _, callback)
+    vim.system = worker_stub(original, function(cmd, callback)
       calls = calls + 1
       local job = read_json(cmd[#cmd - 1])
       local output = require("scoper.cdb").run(job)
       if calls == 1 then p.write_cc({ p.entry("src/new.c") }) end
       vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
       callback({ code = 0 })
-    end
+    end)
     local ok, err = pcall(lsp._filter_async, function(dir)
       delivered, result = delivered + 1, dir
     end)
@@ -478,7 +487,7 @@ describe("scoper.lsp filtered compile_commands", function()
 
   it("recovers strict preparation when a concurrent publisher replaces the output", function()
     local original, calls, delivered = vim.system, 0, nil
-    vim.system = function(cmd, _, callback)
+    vim.system = worker_stub(original, function(cmd, callback)
       calls = calls + 1
       local output = require("scoper.cdb").run(read_json(cmd[#cmd - 1]))
       if calls == 1 then
@@ -487,7 +496,7 @@ describe("scoper.lsp filtered compile_commands", function()
       end
       vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
       callback({ code = 0 })
-    end
+    end)
     local ok, err = pcall(lsp._filter_async, function(dir)
       delivered = { dir = dir }
     end, { no_sync = true })
@@ -502,7 +511,7 @@ describe("scoper.lsp filtered compile_commands", function()
 
   it("retries a worker failure when the source is replaced before delivery", function()
     local original, calls, delivered, result = vim.system, 0, false, nil
-    vim.system = function(cmd, _, callback)
+    vim.system = worker_stub(original, function(cmd, callback)
       calls = calls + 1
       local output
       if calls == 1 then
@@ -513,7 +522,7 @@ describe("scoper.lsp filtered compile_commands", function()
       end
       vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
       callback({ code = 0 })
-    end
+    end)
     local ok, err = pcall(lsp._filter_async, function(dir)
       delivered, result = true, dir
     end)
@@ -532,7 +541,7 @@ describe("scoper.lsp filtered compile_commands", function()
     local original = vim.system
     local ok, err = pcall(function()
       for _, incomplete in ipairs({ true, false }) do
-        vim.system = function(cmd, _, callback)
+        vim.system = worker_stub(original, function(cmd, callback)
           local reply = {}
           if not incomplete then
             reply = require("scoper.cdb").run(read_json(cmd[#cmd - 1]))
@@ -540,7 +549,7 @@ describe("scoper.lsp filtered compile_commands", function()
           end
           vim.fn.writefile({ vim.json.encode(reply) }, cmd[#cmd])
           callback({ code = 0 })
-        end
+        end)
         local received
         lsp._filter_async(function(dir, info)
           received = { dir = dir, info = info }
@@ -558,14 +567,14 @@ describe("scoper.lsp filtered compile_commands", function()
 
   it("bounds retries when a source keeps changing during background delivery", function()
     local original, calls, delivered, result = vim.system, 0, 0, nil
-    vim.system = function(cmd, _, callback)
+    vim.system = worker_stub(original, function(cmd, callback)
       calls = calls + 1
       local job = read_json(cmd[#cmd - 1])
       local output = require("scoper.cdb").run(job)
       p.write_cc({ p.entry("src/new" .. calls .. ".c") })
       vim.fn.writefile({ vim.json.encode(output) }, cmd[#cmd])
       callback({ code = 0 })
-    end
+    end)
     local ok, err = pcall(lsp._filter_async, function(dir, info)
       delivered, result = delivered + 1, { dir = dir, info = info }
     end)
