@@ -45,6 +45,46 @@ local function grammar(capture)
 end
 local boundary = grammar(false) * lpeg.Cp()
 local canonical = grammar(true) * -P(1)
+-- Common generator records have only the five standard string/argv fields.
+-- Scan these directly in the input buffer. Outputs use exactly the same key
+-- ordering, string escapes and array delimiters as the general canonicalizer.
+-- Unicode escapes, duplicate keys and extensions take the full decoder path.
+local quoted = require("scoper.json_tokens")(lpeg).quoted
+local strip = (S(" \t\r\n") ^ 1 / "") ^ -1
+local argv =
+  lpeg.Cs(P("[") * strip * (quoted * (strip * "," * strip * quoted) ^ 0) ^ -1 * strip * "]")
+local colon = spaces * ":" * spaces
+local key = C(P("command") + "directory" + "file" + "output")
+local field = P('"') * key * '"' * colon * C(quoted)
+  + P('"') * C(P("arguments")) * '"' * colon * argv
+local flat = P("{")
+  * spaces
+  * Ct(field * (spaces * "," * spaces * field) ^ 0)
+  * spaces
+  * "}"
+  * lpeg.Cp()
+local function path_text(token)
+  if token:find("\\", 1, true) then return Host.json.decode(token) end
+  return token:sub(2, -2)
+end
+local function standard_entry(fields)
+  local entry = {}
+  for i = 1, #fields, 2 do
+    local name = fields[i]
+    if entry[name] then return end
+    entry[name] = fields[i + 1]
+  end
+  if entry.directory and entry.file and (entry.command or entry.arguments) then return entry end
+end
+local standard_keys = { "arguments", "command", "directory", "file", "output" }
+local function standard_json(entry)
+  local parts = {}
+  for _, field in ipairs(standard_keys) do
+    if entry[field] then parts[#parts + 1] = '"' .. field .. '":' .. entry[field] end
+  end
+  return "{" .. table.concat(parts, ",") .. "}"
+end
+
 local M = {}
 local CHUNK = 256 * 1024
 function M.encode_file(path, classify, require_native, invalid)
@@ -72,18 +112,25 @@ function M.encode_file(path, classify, require_native, invalid)
     local output, total = {}, 0
     if nonspace() ~= "]" then
       while true do
-        local limit = boundary:match(data, pos)
-        while not limit and not eof do
-          more(math.max(CHUNK, #data - pos + 1))
-          limit = boundary:match(data, pos)
-        end
-        assert(limit, "invalid JSON compilation record")
-        local raw = data:sub(pos, limit - 1)
-        assert(not raw:find("\0", 1, true), "raw NUL in compilation record")
-        local entry = Host.json.decode(raw)
+        local fields, limit = flat:match(data, pos)
+        local standard = fields and standard_entry(fields)
+        local entry, raw
         total = total + 1
-        local bad = invalid(entry, total)
-        if bad then error(bad, 0) end
+        if standard then
+          entry = { file = path_text(standard.file), directory = path_text(standard.directory) }
+        else
+          limit = boundary:match(data, pos)
+          while not limit and not eof do
+            more(math.max(CHUNK, #data - pos + 1))
+            limit = boundary:match(data, pos)
+          end
+          assert(limit, "invalid JSON compilation record")
+          raw = data:sub(pos, limit - 1)
+          assert(not raw:find("\0", 1, true), "raw NUL in compilation record")
+          entry = Host.json.decode(raw)
+          local bad = invalid(entry, total)
+          if bad then error(bad, 0) end
+        end
         if require_native then
           local dir = Path.normalize(entry.directory)
           assert(
@@ -92,7 +139,8 @@ function M.encode_file(path, classify, require_native, invalid)
           )
         end
         if not classify or classify(entry) then
-          output[#output + 1] = assert(canonical:match(raw), "invalid JSON record")
+          output[#output + 1] = standard and standard_json(standard)
+            or assert(canonical:match(raw), "invalid JSON record")
         end
         pos = limit
         local delimiter = nonspace()

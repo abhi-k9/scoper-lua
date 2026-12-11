@@ -202,6 +202,26 @@ function M.absolute(path, base, opts, base_cache)
     and path:sub(1, 1) ~= "~"
     and not (opts and opts.expand_env)
   then
+    -- Compile databases repeat the same relative directory across many files.
+    -- Cache normalized parents for this caller; keep unusual final components
+    -- on the ordinary normalizer. A base change discards the old mapping.
+    if base_cache and path:sub(1, 3) == "../" then
+      local parent, leaf = path:match("^(.*)/([^/]+)$")
+      if parent and leaf ~= "." and leaf ~= ".." then
+        if base_cache.base ~= base then
+          base_cache.base, base_cache.parents, base_cache.count = base, {}, 0
+        end
+        local prefix = base_cache.parents[parent]
+        if not prefix then
+          prefix = M.normalize(base .. "/" .. parent):gsub("/$", "") .. "/"
+          if base_cache.count < 256 then
+            base_cache.parents[parent] = prefix
+            base_cache.count = base_cache.count + 1
+          end
+        end
+        return prefix .. leaf
+      end
+    end
     return M.normalize(base .. "/" .. path)
   end
   local norm = M.normalize(path, opts)
@@ -420,6 +440,12 @@ end
 local function rel_matcher(pat, anchored)
   local trimmed = pat:gsub("/+$", "")
   if trimmed == "" then return nil end
+  if not anchored and pat:match("^[%w_.-]+$") then
+    local component = "/" .. pat .. "/"
+    return function(rel)
+      return ("/" .. rel .. "/"):find(component, 1, true) ~= nil
+    end
+  end
   local full, part = compiled(pat), compiled(trimmed)
   if full == false or part == false then return nil end
   local slashless = not anchored and not trimmed:find("/", 1, true)

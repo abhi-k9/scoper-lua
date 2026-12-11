@@ -53,6 +53,14 @@ def exercise(executable, nvim):
         assert [Path(x["path"]) for x in invoke("files")["records"]] == [src / "one.cpp"]
         lines = invoke("grep", "-F", "-e", "value", "--jsonl", machine=False).splitlines()
         assert [json.loads(x)["type"] for x in lines] == ["header", "match", "summary"]
+        # Fast JSONL, aggregate JSON and plain reporting must agree on spans and escaping.
+        body = 'λ "hit"\thit\\\n'
+        (src / "one.cpp").write_text(body, encoding="utf-8")
+        stream = invoke("grep", "-e", "hit", "--jsonl", machine=False).splitlines()
+        reply = invoke("grep", "-e", "hit")["records"]
+        assert [json.loads(row) for row in stream[1:-1]] == reply
+        assert len(reply[0]["spans"]) == 2
+        assert reply[0]["column"] == body.encode().index(b"hit") + 1
         assert invoke("grep", "-e", "notpresent", expected=1)["count"] == 0
         assert invoke("files", "--null", machine=False).endswith(b"one.cpp\0")
         if os.name != "nt":
@@ -73,13 +81,38 @@ def exercise(executable, nvim):
             assert decoded == unusual
             os.unlink(unusual)
 
+        # Batch overlapping roots while honoring an explicitly selected ignored file.
+        (src / ".ignore").write_text("ignored.cpp\n", encoding="utf-8")
+        (src / "ignored.cpp").write_text("hit twice: hit\n", encoding="utf-8")
+        invoke("include", "add", "src/one.cpp", "src/ignored.cpp")
+        found = invoke("files")["records"]
+        assert sorted(Path(r["path"]).name for r in found) == ["ignored.cpp", "one.cpp"]
+        matches = invoke("grep", "-F", "-e", "hit")["records"]
+        assert sorted(Path(r["path"]).name for r in matches) == ["ignored.cpp", "one.cpp"]
+        assert all(len(row["spans"]) == 2 for row in matches)
+        invoke("include", "remove", "src/one.cpp", "src/ignored.cpp")
+
         state_path = Path(info["state_path"])
         state = json.loads(state_path.read_bytes())
-        state["extra"] = {"unknown": []}
+        tracking_id = 123456789012345678901234567890123
+        state["extra"] = {"unknown": [], "ids": [tracking_id, -tracking_id, 9007199254740993],
+                          "literal": str(tracking_id), "object": {"lexeme": str(tracking_id)}}
+        state["scopes"]["render"]["foreign_id"] = tracking_id
         del state["schema_version"]
         state_path.write_text(json.dumps(state), encoding="utf-8")
         before = state_path.read_bytes()
         cmd = ["state", "migrate", "--from", str(legacy), "--to", str(target)]
+        assert invoke("scope", "show")["definition"]["foreign_id"] == tracking_id
+        # Two integers can round to the same binary64. A pre-existing divergent
+        # target must still be rejected, including when only an extension differs.
+        target.mkdir()
+        divergent = json.loads(state_path.read_bytes())
+        divergent["scopes"]["render"]["foreign_id"] += 1
+        target_file = target / state_path.name
+        target_file.write_text(json.dumps(divergent), encoding="utf-8")
+        assert invoke(*cmd, "--dry-run", expected=3)["code"] == "migration_conflict"
+        target_file.unlink()
+        target.rmdir()
         assert invoke(*cmd, "--dry-run")["dry_run"] and not target.exists()
         migrated = Path(invoke(*cmd)["target"])
         assert json.loads(migrated.read_bytes())["extra"] == state["extra"]
@@ -100,6 +133,11 @@ assert(s.last_result().persisted)
         subprocess.run([nvim, "--headless", "-i", "NONE", "-u", "NONE", "-l", lua, ROOT, project],
                        check=True, env=env, timeout=15, cwd=project)
         assert invoke("exclude", "list")["paths"] == ["**/generated/**"]
+        def check_extensions():
+            saved = json.loads(migrated.read_bytes())
+            assert saved["extra"] == state["extra"]
+            assert saved["scopes"]["render"]["foreign_id"] == tracking_id
+        check_extensions()  # Neovim publication after migration
         assert invoke(*cmd, "--rollback", expected=3)["code"] == "migration_conflict"
         assert state_path.read_bytes() == before
 
@@ -110,6 +148,7 @@ assert(s.last_result().persisted)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             codes = list(pool.map(writer, range(4)))
         assert sorted(codes) == [0, 3, 3, 3], codes
+        check_extensions()  # CLI publication after the editor
 
         selected = project / "commands with spaces.json"
         rows = [{"directory": str(project), "file": path, "arguments": ["cc", "-DNAME=A B", "-c", path]}
@@ -126,6 +165,24 @@ assert(s.last_result().persisted)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             assert len(set(pool.map(prepare, range(8)))) == 1
         assert selected.read_bytes() == original
+
+        # Cross a reader chunk in a standard row and send a Unicode escape
+        # through the general parser. Check canonical bytes and decoded contents.
+        standard = {"output": "ø.o", "file": "src/one.cpp", "directory": str(project),
+                    "arguments": ["cc", 'a"b', "x" * 270000], "command": "cc\t@flags"}
+        selected.write_text(json.dumps([standard], ensure_ascii=False), encoding="utf-8")
+        output = Path(invoke("database", "prepare")["directory"]) / "compile_commands.json"
+        canonical = json.dumps([standard], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        assert output.read_bytes() == canonical.encode() + b"\n"
+        escaped = json.dumps([standard], ensure_ascii=True)
+        selected.write_bytes(escaped.encode())
+        output = Path(invoke("database", "prepare")["directory"]) / "compile_commands.json"
+        assert json.loads(output.read_bytes()) == [standard]
+        # Even an excluded malformed row must fail validation.
+        invalid = dict(standard, file="outside.cpp", arguments=[12])
+        del invalid["command"]
+        selected.write_text(json.dumps([standard, invalid]), encoding="utf-8")
+        invoke("database", "prepare", expected=4)
         invoke("include", "clear")
         invoke("include", "add", "only-missing")
         assert invoke("files")["count"] == 0

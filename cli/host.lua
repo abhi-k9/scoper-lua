@@ -2,6 +2,7 @@ local uv = require("uv")
 local Json = require("cli.json")
 local Path = require("scoper.path")
 local M = {
+  null = Json.null,
   lpeg = require("lpeg"),
   uv = uv,
   copy = require("cli.platform").copy,

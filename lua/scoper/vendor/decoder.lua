@@ -22,7 +22,9 @@ end
 local _ENV = nil
 
 
-local function newdecoder()
+-- Adapted from Lunajson (licenses/Lunajson.txt). Hooks retain object type and
+-- allow a state reader to keep numeric tokens outside LuaJIT precision.
+local function newdecoder(object, exact_number)
 	local json, pos, nullv, arraylen, rec_depth
 
 	-- `f` is the temporary for dispatcher[c] and
@@ -134,6 +136,9 @@ local function newdecoder()
 
 		pos = pos + #num
 		c = fixedtonumber(num)
+		if exact_number and c >= 9007199254740992 then
+			return exact_number('0' .. num, mns)
+		end
 
 		if mns then
 			c = -c
@@ -161,6 +166,9 @@ local function newdecoder()
 
 		pos = pos + #num
 		c = fixedtonumber(num)
+		if exact_number and c >= 9007199254740992 then
+			return exact_number(num, mns)
+		end
 
 		if mns then
 			c = -c
@@ -404,7 +412,7 @@ local function newdecoder()
 		if rec_depth > 1000 then
 			decode_error('too deeply nested json (> 1000)')
 		end
-		local obj = {}
+		local obj = object and object() or {}
 
 		pos = match(json, '^[ \n\r\t]*()', pos)
 		if byte(json, pos) == 0x7D then  -- check closing bracket '}' which means the object empty

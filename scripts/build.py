@@ -7,7 +7,7 @@ import zipfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "lock")
+SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "lock", "vendor/decoder", "json_codec", "json_tokens", "state_json")
 
 
 def build(runtime, output):
@@ -25,7 +25,9 @@ def build(runtime, output):
         (stage / "scoper").mkdir()
         for module in SHARED:
             filename = module + ".lua"
-            shutil.copyfile(ROOT / "lua" / "scoper" / filename, stage / "scoper" / filename)
+            dest = stage / "scoper" / filename
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / "lua" / "scoper" / filename, dest)
         executable = Path(tmp) / output.name
         # Luvi loads the ZIP appended to its executable. Fixed headers, sorted
         # paths and stored entries make builds independent of checkout times,

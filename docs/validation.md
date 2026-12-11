@@ -1,5 +1,22 @@
 # Reference validation and performance
 
+## Cold preparation and bulk search
+
+On Linux x86-64, Scoper at `7c017df` was compared with the released Lua v0.2.0 and Rust v0.1.0 packages. Each implementation ran 25 times in rotating order. The table gives median / p95 in milliseconds.
+
+| Operation | Lua v0.2.0 | Updated Lua | Rust v0.1.0 |
+|---|---:|---:|---:|
+| Cold database, 8,192 records | 138.01 / 176.85 | 49.37 / 62.79 | 28.94 / 33.58 |
+| Cold database, 65,536 records | 1,105.96 / 1,188.32 | 330.85 / 424.60 | 126.70 / 143.43 |
+| Warm database, 65,536 records | 0.16 / 0.34 | 0.16 / 0.22 | 0.21 / 0.31 |
+| Scoped file listing, 1,536 results | 26.52 / 39.46 | 15.35 / 26.29 | 5.62 / 7.85 |
+| Scoped literal grep, 1,536 JSONL matches | 111.20 / 130.80 | 27.91 / 41.80 | 24.20 / 33.77 |
+| File listing across 48 explicit roots, 768 results | 86.31 / 112.24 | 13.21 / 16.33 | 6.30 / 8.32 |
+
+For each cold sample, a fresh Neovim 0.12.6 process with a private cache prepared the Debug database asynchronously. The warm sample immediately requested that result again. The C++ fixture includes duplicate translation units, command strings, argument lists and response files. Every run checked complete retained rows and the input hash. Both Lua revisions produced byte-identical output. Standard generator fields use the optimized reader. Records with extensions or Unicode escapes use the general JSON decoder and retain their original numeric spelling.
+
+Search timings cover a fresh CLI process through consumption of its entire output. On the 4,096-file fixture, the active scope included `src/hot/**/*.cpp` and excluded `generated`. File listing emitted NUL-delimited paths and grep searched for the literal `Surface`. The separate 48-root fixture contained 16 files in each selected directory. Every sample checked the expected set and count. These figures measure local storage with a warm OS page cache. [Raw samples and source revisions](../validation/linux-bulk-comparison.json) · [C++ fixture](../validation/baseline.py)
+
 ## Standalone release candidate
 
 The Linux run on `175b6df` used Neovim 0.12.6 and the standalone worker. Each fixture ran in 25 fresh editor processes. All 16 concurrent writers on the small fixture and all eight on the large fixture succeeded. Each fixture produced a single digest across cold runs, and the original databases retained their input hashes.

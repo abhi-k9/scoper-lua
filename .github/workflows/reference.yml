@@ -89,6 +89,8 @@ jobs:
       - name: Require deterministic publication from the extracted plugin
         run: python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
       - name: Build and exercise the standalone executable
+        env:
+          XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
         shell: bash
         run: |
           suffix=""
@@ -97,7 +99,9 @@ jobs:
           python scripts/build.py --luvi "$RUNNER_TEMP/luvi$suffix" --output "$RUNNER_TEMP/scoper$suffix"
           python validation/portable.py "$RUNNER_TEMP/scoper$suffix" reference
           python validation/workflows.py "$RUNNER_TEMP/scoper$suffix"
-          SCOPER_EXECUTABLE="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$RUNNER_TEMP/scoper$suffix")" python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
+          export SCOPER_EXECUTABLE="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$RUNNER_TEMP/scoper$suffix")"
+          nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
+          python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
       - name: Verify offline installation and byte-identical rebuild
         shell: bash
         run: |

@@ -33,7 +33,7 @@ local function spawn(options, on_exit)
   return uv.spawn(program, options, on_exit)
 end
 
-local function binary(value)
+function M.binary(value)
   if Json.valid_utf8(value) then return value end
   return { bytes = require("openssl").base64(value, true):gsub("%s", "") }
 end
@@ -67,10 +67,11 @@ end
 
 -- Read both streams concurrently. Stop the child on cancellation or a failed
 -- consumer write, then drain and reap it before returning the final status.
-local function run(root, args, separator, row)
+local function run(root, args, separator, row, flush)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
   local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
-  child = spawn(
+  local spawn_error, spawn_code
+  child, spawn_error, spawn_code = spawn(
     { args = args, cwd = root, stdio = { nil, stdout, stderr }, hide = true },
     function(code, sig)
       exit, signal = code, sig
@@ -81,7 +82,7 @@ local function run(root, args, separator, row)
     stdout:close()
     stderr:close()
     uv.run()
-    return nil, "ripgrep is unavailable", 4
+    return nil, spawn_error or "ripgrep is unavailable", 4, spawn_code
   end
   local watchers = {}
   local function stop(err)
@@ -101,25 +102,25 @@ local function run(root, args, separator, row)
       watch:close()
     end
   end
-  stdout:read_start(function(err, data)
-    if err then stop(err) end
-    if not data then
-      stdout:close()
-      return
-    end
-    if failure then return end
+  local function read_chunk(data)
     local bytes, start = carry .. data, 1
     while true do
       local finish = bytes:find(separator, start, true)
       if not finish then break end
-      local ok, why = pcall(row, bytes:sub(start, finish - 1))
-      if not ok then
-        stop(why)
-        return
-      end
+      row(bytes:sub(start, finish - 1))
       start = finish + 1
     end
     carry = bytes:sub(start)
+    if flush and start > 1 then flush() end
+  end
+  stdout:read_start(function(err, data)
+    if err then stop(err) end
+    if not data then
+      stdout:close()
+    elseif not failure then
+      local ok, why = pcall(read_chunk, data)
+      if not ok then stop(why) end
+    end
   end)
   stderr:read_start(function(err, data)
     if err then stop(err) end
@@ -143,10 +144,11 @@ local function run(root, args, separator, row)
   if carry ~= "" then return nil, "incomplete ripgrep record", 5 end
   return true
 end
-function M.run(project, op, input, emit)
+function M.run(project, op, input, emit, flush, encoded_match)
   local fail = require("cli.project").fail
   local grep = op == "grep"
-  local args = { "--no-config", "--color", "never", "--threads", "1" }
+  local rg_json = grep and require("cli.rg_json")
+  local args = { "--no-config", "--color", "never" }
   if grep then
     args[#args + 1] = "--json"
     args[#args + 1] = "--smart-case"
@@ -154,6 +156,9 @@ function M.run(project, op, input, emit)
     args[#args + 1] = "-e"
     args[#args + 1] = input.pattern
   else
+    -- File enumeration has no file contents to search in parallel.
+    args[#args + 1] = "--threads"
+    args[#args + 1] = "1"
     args[#args + 1] = "--files"
     args[#args + 1] = "--null"
   end
@@ -174,40 +179,84 @@ function M.run(project, op, input, emit)
     count = count + 1
     emit(data)
   end
-  -- One operand per child also accommodates scopes exceeding the Windows
-  -- command-line limit and explicit ignored files underneath another root.
-  for _, operand in ipairs(roots) do
-    args[#args + 1] = operand
-    local accept = false
-    local function eligible(path)
-      local key = Path.key(path)
-      if seen and seen[key] then return false end
-      if not query.matches(path) then return false end
-      if seen then seen[key] = true end
-      return true
+  local accept = false
+  local function eligible(path)
+    local key = seen and Path.key(path)
+    if seen and seen[key] then return false end
+    if not query.matches(path) then return false end
+    if seen then seen[key] = true end
+    return true
+  end
+  local function handle(line)
+    if not grep then
+      if eligible(line) then record(line) end
+      return
     end
-    local ok, err, status = run(project.root, args, grep and "\n" or "\0", function(line)
-      if not grep then
-        if eligible(line) then record({ type = "file", path = binary(line) }) end
+    -- rg also emits per-file statistics, including for rejected files.
+    -- Its compact event tag lets us skip payloads that cannot produce a row.
+    local tag = line:match('^{"type":"(%w+)"')
+    if tag and tag ~= "begin" and (tag ~= "match" or not accept) then return end
+    if tag == "begin" then
+      local path = rg_json.begin(line)
+      if path then
+        accept = eligible(path)
         return
       end
-      local event = Json.decode(line)
-      local data = event.data
-      if event.type == "begin" then
-        accept = eligible(data.path.text or M.path(data.path))
-      elseif event.type == "match" and accept then
-        record({
-          type = "match",
-          path = data.path.text or data.path,
-          line = data.line_number,
-          column = data.submatches[1].start + 1,
-          text = data.lines.text or data.lines,
-          spans = data.submatches,
-        })
+    elseif tag == "match" then
+      local row = rg_json.match(line, encoded_match)
+      if row then
+        count = count + 1
+        if encoded_match then
+          encoded_match(row)
+        else
+          emit(row)
+        end
+        return
       end
-    end)
-    args[#args] = nil
-    if not ok then
+    end
+    local event = Json.decode(line)
+    local data = event.data
+    if event.type == "begin" then
+      accept = eligible(data.path.text or M.path(data.path))
+    elseif event.type == "match" and accept then
+      record({
+        type = "match",
+        path = data.path.text or data.path,
+        line = data.line_number,
+        column = data.submatches[1].start + 1,
+        text = data.lines.text or data.lines,
+        spans = data.submatches,
+      })
+    end
+  end
+
+  -- Pass explicit operands through unchanged (including ignored files selected
+  -- under another root). Keep argv bounded after Windows quoting/UTF-16, and
+  -- retry a rejected batch individually if the process environment limits it.
+  local fixed = #args
+  local fixed_bytes = 0
+  for _, arg in ipairs(args) do
+    fixed_bytes = fixed_bytes + #arg + 3
+  end
+  local first, single = 1, false
+  while first <= #roots do
+    local next_root, bytes = first, fixed_bytes
+    repeat
+      local path = roots[next_root]
+      args[#args + 1] = path
+      bytes = bytes + #path + 3
+      next_root = next_root + 1
+    until not roots[next_root] or single or bytes + #roots[next_root] + 3 > 8192
+    accept = false
+    local ok, err, status, code = run(project.root, args, grep and "\n" or "\0", handle, flush)
+    for i = #args, fixed + 1, -1 do
+      args[i] = nil
+    end
+    if ok then
+      first = next_root
+    elseif (code == "E2BIG" or code == "ENAMETOOLONG") and next_root > first + 1 then
+      single = true
+    else
       fail(
         err,
         status == 4 and "missing_dependency" or (status == 130 and "cancelled" or "search_failed"),
