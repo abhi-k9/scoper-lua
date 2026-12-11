@@ -114,7 +114,7 @@ local function capabilities()
   local ops = Host.keys(Arguments.operations)
   table.sort(ops)
   ops[#ops + 1] = "cdb.worker.v1"
-  return { version = "0.2.0", protocols = { 1 }, capabilities = ops }
+  return { version = "0.2.1", protocols = { 1 }, capabilities = ops }
 end
 local function write(bytes)
   assert(io.stdout:write(bytes))
