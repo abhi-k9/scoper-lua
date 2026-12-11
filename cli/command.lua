@@ -176,6 +176,8 @@ local function execute(op, root, input, options)
       chunks = {}
       assert(io.stdout:flush())
     end
+    -- JSONL can write a complete match as one line. The JSON response collects
+    -- matches into an array, where a raw value embeds the object without quoting it.
     local function encoded_row(encoded)
       if format == "json" then
         records[#records + 1] = Json.raw(encoded)

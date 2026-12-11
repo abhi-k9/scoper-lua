@@ -137,6 +137,8 @@ function M.run(root, from, dest, dry_run, rollback)
     local doc = validate(old)
     local converted = StateJson.encode(doc) .. "\n"
     local existing = regular(target.path())
+    -- Canonical encoding ignores object key order and preserves the JSON type
+    -- and digits of each large ID when checking for a conflicting target.
     local same = existing and StateJson.encode(validate(existing)) .. "\n" == converted
     local report = {
       source = source,
