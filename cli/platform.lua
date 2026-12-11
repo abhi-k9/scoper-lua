@@ -19,8 +19,10 @@ end
 
 function M.copy(value)
   if type(value) ~= "table" then return value end
-  local copy = {}
-  for key, entry in pairs(value) do copy[key] = M.copy(entry) end
+  local copy = setmetatable({}, getmetatable(value))
+  for key, entry in pairs(value) do
+    copy[key] = M.copy(entry)
+  end
   return copy
 end
 

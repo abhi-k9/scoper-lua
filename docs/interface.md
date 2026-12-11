@@ -1,82 +1,55 @@
 # CLI and protocol v1
 
-The packaged executable supports `help`, `version [--json]` and `api --protocol 1`. The API accepts one UTF-8 JSON object up to 1 MiB, with an absolute `project_root` and an optional string `id`. Supply paths as strings. The supported operations follow.
+Run `scoper help` for command syntax. Global `--project-root PATH` defaults to the current directory. `--state-dir DIR` selects an explicit legacy storage directory for the invocation. `SCOPER_STATE_DIR` supplies the same choice to Neovim and the CLI. Use an absolute directory when sharing it between processes.
 
-- `scope.match` takes `input.snapshot` and `input.paths` and returns one boolean per path in order.
-- `scope.query` takes `input.snapshot` and returns `restricted`, `roots`, `excludes` and `missing`. Unrestricted queries return JSON null for `roots`. A restricted query can return an empty list when all selected roots are missing.
+## Commands
 
-Each snapshot requires `enabled` and a `definition` object with string arrays `include` and `exclude`. The batch membership request below is executable today. For the larger command surface, stream formats, migration rules and editor integrations, the table and remaining sections describe the proposed interface.
-
-| Command | Result |
+| Command | Behavior |
 |---|---|
-| `scoper version --json` | Product version, supported protocol majors, capabilities. Available without an open project. |
-| `scoper project info`, `scoper status`, `scoper doctor` | Effective root, config provenance, state and cache locations, active scope, selected/effective database, dependencies and diagnostics. Redact machine-specific environment values by default. |
-| `scoper scope list/show/create/select/delete/enable/disable/toggle` | Noninteractive named-scope operations. Use explicit enable/disable in retryable scripts. A toggle requires a version precondition for safe retries. A new scope becomes active. Deleting the last scope is refused. |
-| `scoper include add/remove/list/clear`, `scoper exclude add/remove/list` | Treat each argv operand as one path or pattern. Explicit `--` protects dash-prefixed input. Clear affects includes. A bulk operation returns an outcome per item. |
-| `scoper files [--null\|--json\|--jsonl]`, `scoper grep [-F] -e PATTERN [--json\|--jsonl]` | Scoped files or matches from one captured query. A missing restricted root cannot widen a search. Hidden/ignore/follow choices are separate documented discovery knobs. Use rg's smart-case default for grep, regex unless literal mode is requested. |
-| `scoper database list/current/select/clear/prepare` | Report all viable candidate paths and ambiguity, select an exact path or directory, or return the full/filtered effective CDB. No fuzzy build-name selection in v1. |
-| `scoper lsp info`, `scoper lsp clangd-config --json` | Report mode, selection, source, freshness, preparation disposition, optional compile-commands directory and argv delta. Editor controls application and restart. |
-| `scoper config show/export`, `scoper state migrate`, `scoper cache info` | Inspect effective configuration and provenance, export project JSON, explicitly migrate data and inspect immutable objects. Defer automatic object eviction until object lifetime is defined across processes. |
-| `scoper completion bash\|zsh\|fish\|powershell` | Print completion metadata/scripts for the installed version. Completion of glob operands never expands a recursive tree. |
-| `scoper api --protocol 1` | Read a single UTF-8 JSON request from stdin, write one response and exit. Suitable for long lists/Windows command-line limits. Accept only documented operation/field combinations. |
+| `version [--json]` | Report the product version, supported protocol majors and capabilities. |
+| `project info`, `status`, `doctor` | Report the captured project, scope, state version, build selection and locations. Doctor also probes ripgrep. |
+| `scope list/show/create/select/delete/enable/disable/toggle` | Create selects the new scope. Show defaults to the active scope. Deleting the final scope is refused. Toggle requires `--if-version TOKEN` from a prior read. |
+| `include add/remove/list/clear`, `exclude add/remove/list` | Supply one operand per path or pattern. Put `--` before dash-prefixed operands and quote shell globs. Bulk updates return individual outcomes. |
+| `scope match PATH...`, `scope query` | Check membership or report bounded search roots using the saved scope. The API also accepts an unsaved snapshot. |
+| `files [--null\|--json\|--jsonl]`, `grep [-F] -e PATTERN [--json\|--jsonl]` | Traverse with ripgrep and apply the captured exact predicate. Grep uses smart-case regex matching or fixed strings with `-F`. Both accept `--scope NAME` for a temporary named selection. Missing restricted roots yield empty results. |
+| `database list/current/select/clear/prepare` | Inspect candidates, save an explicit path or directory, or prepare the effective compilation database. Ambiguous discovery requires an explicit selection. Prepare is strict by default. With `--fallback`, inspect `disposition`, `diagnostic` and `argv` when preparation is unavailable. |
+| `lsp info`, `lsp clangd-config` | Inspect the current mode or prepare the compilation database and report the command-line arguments to apply to clangd. `clangd-config` also accepts `--fallback`. The editor owns server restarts. |
+| `config show/export`, `cache info` | Report configuration sources, export saved scope definitions to .scoper.json or locate the cache. Export uses no-clobber creation by default. Use `--overwrite` to replace a regular config file. |
+| `state migrate --from DIR [--to DIR] [--dry-run\|--rollback]` | Inspect or apply an explicit cutover for the selected project root. |
+| `completion bash\|zsh\|fish\|powershell` | Print shell completion definitions. |
+| `api --protocol 1` | Process one UTF-8 JSON request, up to 1 MiB, from standard input. |
 
-`--project-root PATH` resolves relative to invocation cwd and overrides discovery. Omission uses cwd. Editors pass the captured root explicitly, including for multi-root workspaces. Every CLI action is noninteractive; prompts belong to callers. `--json` writes one envelope to stdout even on a handled error. Human diagnostics go to stderr. `--null` writes only raw native filename bytes separated by NUL on stdout. On Windows use UTF-8 for valid Unicode names. On POSIX preserve non-UTF-8 filename bytes in NUL output. JSON path fields accept either a UTF-8 string or an object with a base64 `bytes` field. Never use a lossy replacement character for an operand that may be reopened.
-
-### Request and response examples
-
-A request for an exact batch membership check can use a captured, unsaved definition. The service derives comparison keys and cache paths itself. The request ID is opaque and scoped to the caller.
+In JSON mode the executable writes an envelope with `protocol`, `ok` and either `result` or `error`. The API echoes an optional string `id`. API operation names join the command words with a dot, such as `scope.select` or `database.prepare`. Every request includes the absolute `project_root` and an `input` object. A persisted mutation can supply the opaque `if_version` at the top level. A concurrent publication or writer lock returns a structured failure. Retry by reading current state and reapplying the intended change.
 
 ```json
-{"protocol":1,"id":"picker-17","op":"scope.match","project_root":"/work/engine","input":{"snapshot":{"scope":"render","enabled":true,"definition":{"include":["src/**/*.cpp"],"exclude":["generated"]}},"paths":["src/a.cpp","src/generated/b.cpp"]}}
+{"protocol":1,"id":"picker-17","op":"scope.match","project_root":"/work/engine","input":{"snapshot":{"enabled":true,"definition":{"include":["src/**/*.cpp"],"exclude":["**/generated/**"]}},"paths":["src/a.cpp","src/generated/b.cpp"]}}
 ```
 
 ```json
 {"protocol":1,"id":"picker-17","ok":true,"result":{"matches":[true,false]}}
 ```
 
-A persisted mutation can include `if_version` from a prior state read. Tokens are opaque store-content versions scoped to the root, distinct from the adapter's local revision. Compare under the writer lock. Marker changes during migration must invalidate the token. A conflict has a stable code, a human message and optional structured details.
+`scope.query` returns `restricted`, `roots`, `excludes` and `missing`. An unrestricted query has null roots. A restricted query with an empty roots array has zero search candidates. For API mutations, pass `name` for a scope, `paths` for include/exclude changes, or `path` for a database selection. For grep, pass `pattern` and optional `literal`. To read a named scope for a search, pass `scope`.
 
-```json
-{"protocol":1,"id":"select-9","op":"scope.select","project_root":"/work/engine","if_version":"v1-abc","input":{"name":"render"}}
-```
-
-```json
-{"protocol":1,"id":"select-9","ok":false,"error":{"code":"state_conflict","message":"Project state changed before selection was saved.","details":{"applied":false,"persisted":false}}}
-```
-
-A database response distinguishes a saved build selection from its effective clangd input. `native` and `disabled` have a null managed directory. Zero kept rows is a valid filtered database. Preparation errors carry an explicit fallback disposition.
-
-```json
-{"protocol":1,"id":"prepare-3","ok":true,"result":{"mode":"filtered","source":"/work/engine/build/compile_commands.json","selection":"saved","freshness":"ready","kind":"filtered","directory":"/cache/scoper/objects/EXAMPLE","kept":31,"total":80,"source_generation":"g3","request_context":"r4"}}
-```
-
-Required envelope fields are `protocol`, `ok` and exactly one of `result` or `error`. Echo the request ID when supplied. Reject unsupported major versions/operations, malformed types, invalid paths, oversized requests and invalid state versions distinctly. Readers tolerate additive response fields. The CLI's product version and the .scoper.json and runtime-state schema versions evolve independently.
-
-For large output use `--jsonl`. Start with a protocol/header record containing the captured root/version; then send typed file/match records in backend order. A match carries path, one-based line, byte-column and matched spans with explicit byte offsets. Finish with one summary or error record. A missing footer or nonzero error exit means incomplete output. Empty grep yields a complete empty result and exit 1. Default ordering follows traversal. Consumers requiring sorting can sort after collecting. Drain stdout and stderr concurrently, bound queues, and propagate cancellation/closed pipes to rg. Scope mutations are atomic even if the caller disappears. Treat their outcome as unknown until the next read when a response is lost.
+Plain file listings use newline records. Use `files --null` for byte-exact path handling. JSON file and grep records represent non-UTF-8 filenames as objects with a base64 `bytes` member. Grep results include the path, one-based line and byte column, matching text and ripgrep submatch spans. JSONL emits a header, result records, and a final summary or error. A missing footer means the stream was interrupted. Callers should drain stdout and stderr concurrently. A missing ripgrep returns a dependency error. Cancellation stops the active search child.
 
 | Exit | Meaning |
 |---:|---|
-| 0 | Successful operation, including a valid empty file listing or empty filtered CDB |
+| 0 | Successful operation, including an empty file listing or filtered database |
 | 1 | Grep completed with zero matches |
 | 2 | Usage, invalid input or unsupported protocol |
-| 3 | State conflict, busy writer or migration conflict, distinguished by error code |
-| 4 | Missing dependency/source, unsupported store or unavailable preparation |
-| 5 | I/O, corrupt input or unexpected failure |
-| 130 | Cooperative cancellation when the process can report it; callers also handle OS termination without a final record |
+| 3 | Conflicting state, busy writer or migration conflict |
+| 4 | Unavailable dependency, unsupported store or failed preparation |
+| 5 | I/O or execution failure |
+| 130 | Reported cancellation |
 
-### Integration examples
+## State migration
 
-```sh
-scoper --project-root "/work/engine" scope select render --json
-scoper --project-root "/work/engine" include add -- 'src/render/**'
-scoper --project-root "/work/engine" files --null | fzf --read0 --print0
-scoper --project-root "/work/engine" grep -F -e 'Surface' --jsonl
-```
+Both runtimes initially use the existing Neovim per-project data directory. `scoper status --json` reports the actual file. Use the containing directory as `--from`. The source filename includes the hash of the normalized root. Supply the original project root explicitly to preserve its identity.
 
-A Zellij pane can run the same terminal commands. A plugin spawns a command vector with an explicit cwd and parses JSON. For example, a grep backend can launch `["rg","--json","--smart-case","-e",pattern,"--",root1,root2]`, then apply the captured exact predicate. Scope patterns never become shell source. A CLI file traversal may delegate ignore traversal to rg. Project eligibility alone does not override ignored files, hidden files or binary search defaults. Pin/configure behavior such as `--no-config` explicitly and test explicit ignored file operands separately from directory roots.
+1. Close older editors that write the legacy store. Run `scoper --project-root ROOT state migrate --from LEGACY --to TARGET --dry-run --json`. The result reports the source and target and whether the target exists. An ambiguous legacy document, invalid schema or divergent target produces an error.
+2. Repeat without `--dry-run`. Scoper takes the writer locks, publishes and verifies the v1 document, and activates the new store for this project. Known fields are validated and unknown state fields survive the copy. Keep both directories. The old document stays available for recovery.
+3. Continue configuring new processes with the original legacy directory. The per-project marker resolves the active target. If an installation used a custom directory, keep the same `SCOPER_STATE_DIR`. An interrupted import can be retried.
+4. Use `state migrate --from LEGACY --rollback` to reactivate the original if the target is still at its cutover version. Subsequent edits require reconciliation before rollback. Reopening an older editor that predates activation markers would resume writing its original store.
 
-### Compatibility and delivery
-
-Build one versioned archive per supported OS/architecture containing the standalone launcher, pinned runtime modules and licenses. Set executable/module search paths relative to the installation. Publish checksums, a dependency manifest and an offline source-build procedure. Test Linux x86-64, macOS arm64/x86-64 and Windows x64 natively before promising each target. WSL uses its Linux package. Do not infer ABI or 8.3 behavior from emulation.
-
-Discovery order for the adapter is a trusted explicit absolute path, a compatible companion installed beside the adapter, then the user's PATH. Probe `version --json` once per executable identity. Report major mismatch and resolved location in doctor/status, with concrete installation instructions. Preserve Neovim scope and picker functionality with the shared Lua core even without the launcher. In migration releases the existing headless worker may call that same core when the launcher is unavailable. Retire the old transport after packaged offline replacements pass on each platform. Keep strict prepare's existing refusal on failure. Offer a manual legacy plugin pin for rollback. Keep automatic downloads out of setup and startup.
+When `--to` is omitted, the portable state directory uses XDG state on Linux, Application Support/Scoper/state on macOS, or LocalAppData/Scoper/state on Windows. Cache objects can be rebuilt. The user config file uses XDG config on Linux, Application Support/Scoper on macOS and AppData/Scoper on Windows. Put portable defaults in the v1 `settings` object in `config.json`. Use its optional `overrides` object for personal settings that take precedence over project settings. Project settings in `.scoper.json` apply at the exact project root. Neovim also honors trusted local setup and personal overrides.

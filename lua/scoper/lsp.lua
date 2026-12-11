@@ -820,6 +820,7 @@ function M.prepare(callback, context, selection)
 end
 
 function M.dispose()
+  Pipeline.cancel_workers()
   M.detach_auto()
   M._preparing = nil
   M._startup, M._cmd = nil, nil

@@ -3,11 +3,11 @@ import argparse
 from pathlib import Path
 import os
 import shutil
-import subprocess
+import zipfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ("scope", "path", "windows")
+SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "lock")
 
 
 def build(runtime, output):
@@ -20,14 +20,23 @@ def build(runtime, output):
         stage = Path(tmp) / "bundle"
         shutil.copytree(ROOT / "cli", stage / "cli")
         (stage / "cli" / "main.lua").rename(stage / "main.lua")
-        shutil.copytree(ROOT / "licenses", stage / "licenses")
+        shutil.copytree(ROOT / "licenses", stage / "licenses", ignore=shutil.ignore_patterns("ripgrep"))
         shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
         (stage / "scoper").mkdir()
         for module in SHARED:
             filename = module + ".lua"
             shutil.copyfile(ROOT / "lua" / "scoper" / filename, stage / "scoper" / filename)
         executable = Path(tmp) / output.name
-        subprocess.run([str(runtime), str(stage), "-o", str(executable)], check=True)
+        # Luvi loads the ZIP appended to its executable. Fixed headers, sorted
+        # paths and stored entries make builds independent of checkout times,
+        # platform umasks and the host compression library version.
+        shutil.copyfile(runtime, executable)
+        with zipfile.ZipFile(executable, "a") as bundle:
+            for source in sorted(path for path in stage.rglob("*") if path.is_file()):
+                entry = zipfile.ZipInfo(source.relative_to(stage).as_posix())
+                entry.create_system = 3
+                entry.external_attr = 0o100644 << 16
+                bundle.writestr(entry, source.read_bytes())
         executable.chmod(0o755)
         os.replace(executable, output)
 

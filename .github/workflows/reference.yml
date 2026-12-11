@@ -2,9 +2,11 @@ name: Scoper reference behavior
 on:
   workflow_dispatch:
   push:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    branches: ['**']
+    tags: ['v*']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'adapters/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
   pull_request:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'adapters/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
 permissions:
   contents: read
 jobs:
@@ -12,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -52,12 +54,17 @@ jobs:
         with:
           neovim: true
           version: v0.12.6
-      - if: runner.os == 'Windows'
-        run: if (-not (Get-Command rg -ErrorAction SilentlyContinue)) { choco install ripgrep -y --no-progress }
-      - if: runner.os == 'macOS'
-        run: command -v rg || brew install ripgrep
-      - if: runner.os == 'Linux'
-        run: command -v rg || (sudo apt-get update && sudo apt-get install -y ripgrep)
+      - name: Install the checksum-pinned ripgrep for native tests
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          tools = Path(os.environ["RUNNER_TEMP"]) / "scoper-tools"
+          subprocess.run([sys.executable, "scripts/ripgrep.py", tools], check=True)
+          with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
+              print(tools / "bin", file=path)
       # The reference specs compare tempname() and getcwd() spellings. macOS
       # aliases /var to /private/var; use the same spelling for these fixtures.
       - name: Use physical temporary directory for the reference fixtures
@@ -89,3 +96,52 @@ jobs:
           python validation/runtime.py "$RUNNER_TEMP/luvi$suffix"
           python scripts/build.py --luvi "$RUNNER_TEMP/luvi$suffix" --output "$RUNNER_TEMP/scoper$suffix"
           python validation/portable.py "$RUNNER_TEMP/scoper$suffix" reference
+          python validation/workflows.py "$RUNNER_TEMP/scoper$suffix"
+          SCOPER_EXECUTABLE="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$RUNNER_TEMP/scoper$suffix")" python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
+      - name: Verify offline installation and byte-identical rebuild
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
+          python scripts/package.py --luvi "$RUNNER_TEMP/luvi$suffix" --output dist
+      - name: Stage native release archive
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: scoper-${{ matrix.os }}
+          path: dist/scoper-*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: reference
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: scoper-*
+          path: dist
+          merge-multiple: true
+      - name: Verify archive set and generate checksums
+        working-directory: dist
+        run: |
+          set -eu
+          version="${GITHUB_REF_NAME#v}"
+          files=(scoper-"$version"-aarch64-apple-darwin.tar.gz scoper-"$version"-x86_64-apple-darwin.tar.gz scoper-"$version"-x86_64-pc-windows-msvc.zip scoper-"$version"-x86_64-unknown-linux-gnu.tar.gz)
+          sha256sum "${files[@]}" > SHA256SUMS
+      - name: Sign the checksum manifest with build provenance
+        id: attest
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
+        with:
+          subject-path: dist/SHA256SUMS
+      - name: Publish the verified archives and signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" dist/SHA256SUMS.sigstore.json
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Scoper $GITHUB_REF_NAME" --notes "Offline Neovim plugin and standalone CLI packages for Linux x86-64, macOS arm64 and x86-64, and Windows x64. Each archive includes ripgrep, the Fresh picker, runtime notices, and sources for an offline rebuild. Verify SHA256SUMS with gh attestation verify, then check the archive hash." dist/*

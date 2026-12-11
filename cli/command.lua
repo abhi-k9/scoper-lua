@@ -1,15 +1,11 @@
 local Json = require("cli.json")
 local M = {}
-local version = { version = "0.1.0", protocols = { 1 }, capabilities = { "scope.match", "scope.query" } }
-local usage = [[Usage: scoper version [--json]
-       scoper api --protocol 1 < request.json
-       scoper help
-]]
-
-local function fail(message, code, status)
-  error({ message = message, code = code or "invalid_input", status = status or 2 }, 0)
-end
-
+local Arguments = require("cli.arguments")
+local Path = require("scoper.path")
+local Scope = require("scoper.scope")
+local Project = require("cli.project")
+local Host = require("cli.host")
+local fail = Project.fail
 local function object(value, name, fields)
   if type(value) ~= "table" or Json.is_list(value) then fail(name .. " must be an object") end
   for key in pairs(value) do
@@ -25,22 +21,13 @@ end
 
 local function strings(value, name)
   if not Json.is_list(value) then fail(name .. " must be an array") end
-  for _, entry in ipairs(value) do path_value(entry, name) end
+  for _, entry in ipairs(value) do
+    path_value(entry, name)
+  end
 end
 
-local function execute(request)
-  object(request, "request", { protocol = true, id = true, op = true, project_root = true, input = true })
-  if request.protocol ~= 1 then fail("expected protocol 1", "unsupported_protocol") end
-  if request.op ~= "scope.match" and request.op ~= "scope.query" then
-    fail("unknown operation", "unsupported_operation")
-  end
-  local Path = require("scoper.path")
-  local Scope = require("scoper.scope")
-  path_value(request.project_root, "project_root")
-  local root = Path.normalize(request.project_root)
-  if not Path.is_absolute(root) then fail("project_root must be absolute") end
-  local input = request.input
-  object(input, "input", { snapshot = true, paths = request.op == "scope.match" })
+local function match(op, root, input)
+  object(input, "input", { snapshot = true, paths = op == "scope.match" })
   local snapshot = input.snapshot
   object(snapshot, "snapshot", { scope = true, enabled = true, definition = true })
   if type(snapshot.enabled) ~= "boolean" then fail("snapshot.enabled must be boolean") end
@@ -52,58 +39,237 @@ local function execute(request)
   for _, pattern in ipairs(definition.exclude) do
     if not Path.valid_glob(pattern) then fail("invalid exclude: " .. pattern) end
   end
-  if request.op == "scope.match" then
+  if op == "scope.match" then
     strings(input.paths, "paths")
     local matches = snapshot.enabled and Scope.compile(definition, root)
     local results = {}
-    for i, path in ipairs(input.paths) do results[i] = not matches or matches(path) end
+    for i, path in ipairs(input.paths) do
+      results[i] = not matches or matches(path)
+    end
     return { matches = results }
   end
   local query = Scope.query(definition, root, snapshot.enabled)
-  return { restricted = query.restricted, roots = query.roots or Json.null,
-    missing = query.missing, excludes = query.excludes }
+  return {
+    restricted = query.restricted,
+    roots = query.roots or Json.null,
+    missing = query.missing,
+    excludes = query.excludes,
+  }
 end
 
+local fields = {
+  ["database.prepare"] = { fallback = "boolean?" },
+  ["lsp.clangd-config"] = { fallback = "boolean?" },
+  ["scope.create"] = { name = "string" },
+  ["scope.delete"] = { name = "string" },
+  ["scope.select"] = { name = "string" },
+  ["scope.show"] = { name = "string?" },
+  ["database.select"] = { path = "path" },
+  ["include.add"] = { paths = "paths" },
+  ["include.remove"] = { paths = "paths" },
+  ["exclude.add"] = { paths = "paths" },
+  ["exclude.remove"] = { paths = "paths" },
+  ["config.export"] = { overwrite = "boolean?" },
+  ["files"] = { scope = "string?" },
+  ["grep"] = { pattern = "string", literal = "boolean?", scope = "string?" },
+  ["state.migrate"] = { from = "path", to = "path?", dry_run = "boolean?", rollback = "boolean?" },
+  ["completion"] = { shell = "string" },
+  ["scope.match"] = { snapshot = "object?", paths = "paths" },
+  ["scope.query"] = { snapshot = "object?" },
+}
+local function validate(op, input)
+  local spec = fields[op] or {}
+  if type(input) ~= "table" or (Json.is_list(input) and next(input) ~= nil) then
+    fail("input must be an object")
+  end
+  for key in pairs(input) do
+    if not spec[key] then fail("unexpected input field: " .. tostring(key)) end
+  end
+  for key, kind in pairs(spec) do
+    local value = input[key]
+    if value ~= nil or kind:sub(-1) ~= "?" then
+      kind = kind:gsub("%?$", "")
+      if kind == "paths" then
+        if not Json.is_list(value) then fail(key .. " must be an array") end
+        for i, v in ipairs(value) do
+          value[i] = require("cli.search").path(v)
+          path_value(value[i], key)
+        end
+      elseif kind == "path" then
+        input[key] = require("cli.search").path(value)
+        path_value(input[key], key)
+      elseif kind == "string" then
+        if type(value) ~= "string" or value:find("%z") then
+          fail(key .. " must be a string without NUL")
+        end
+      elseif kind == "object" then
+        if type(value) ~= "table" or Json.is_list(value) then fail(key .. " must be an object") end
+      elseif type(value) ~= kind then
+        fail("invalid " .. key)
+      end
+    end
+  end
+end
+local function capabilities()
+  local ops = Host.keys(Arguments.operations)
+  table.sort(ops)
+  ops[#ops + 1] = "cdb.worker.v1"
+  return { version = "0.2.0", protocols = { 1 }, capabilities = ops }
+end
+local function write(bytes)
+  assert(io.stdout:write(bytes))
+  assert(io.stdout:flush())
+end
+local function display(value)
+  if type(value) == "string" then return value end
+  return Json.encode(value)
+end
+local function execute(op, root, input, options)
+  if op == "help" then
+    write(Arguments.usage)
+    return
+  end
+  if op == "version" then
+    if options.format == "json" then return capabilities() end
+    write("Scoper " .. capabilities().version .. "\n")
+    return
+  end
+  if not Arguments.operations[op] then fail("unknown operation", "unsupported_operation") end
+  validate(op, input)
+  if op == "completion" then return require("cli.completion")(input.shell) end
+  if op == "state.migrate" then
+    local ok, result = pcall(
+      require("scoper.migration").run,
+      root,
+      input.from,
+      input.to,
+      input.dry_run == true,
+      input.rollback == true
+    )
+    if not ok then fail(tostring(result), "migration_conflict", 3) end
+    return result
+  end
+  if (op == "scope.match" or op == "scope.query") and input.snapshot then
+    return match(op, root, input)
+  end
+  local project = Project.open(root, options.state_dir)
+  if op == "scope.match" or op == "scope.query" then
+    local snap = project.session.snapshot()
+    input.snapshot = { scope = snap.scope, enabled = snap.enabled, definition = snap.definition }
+    return match(op, root, input)
+  end
+  if op == "files" or op == "grep" then
+    local format, records = options.format, {}
+    if format == "jsonl" then
+      write(Json.encode({
+        type = "header",
+        protocol = 1,
+        project_root = root,
+        version = Host.sha256(project.store.version() .. "\0" .. project.store.activation),
+      }) .. "\n")
+    end
+    local count = require("cli.search").run(project, op, input, function(row)
+      if format == "json" then
+        records[#records + 1] = row
+      elseif format == "jsonl" then
+        write(Json.encode(row) .. "\n")
+      else
+        local path = require("cli.search").path(row.path)
+        if op == "files" then
+          write(path .. (format == "null" and "\0" or "\n"))
+        else
+          write(
+            ("%s:%d:%d:%s"):format(path, row.line, row.column, require("cli.search").path(row.text))
+          )
+        end
+      end
+    end)
+    if format == "jsonl" then write(Json.encode({ type = "summary", count = count }) .. "\n") end
+    local exit = op == "grep" and count == 0 and 1 or 0
+    if format == "json" then return { records = records, count = count }, exit end
+    return nil, exit
+  end
+  return Project.run(project, op, input, options.version)
+end
 function M.run(args)
-  local id
-  local machine = args[1] == "api" or args[#args] == "--json"
-  local ok, result = pcall(function()
-    if (not args[1] or args[1] == "help" or args[1] == "--help") and #args <= 1 then
-      io.write(usage)
+  local format, id
+  local api = args[1] == "api"
+  if api then
+    format = "json"
+  else
+    for _, word in ipairs(args) do
+      if word == "--" then break end
+      if word == "--json" or word == "--jsonl" then format = word:sub(3) end
+    end
+  end
+  local ok, result, status = pcall(function()
+    if args[1] == "worker" and #args == 3 then
+      local job = Json.decode(Host.read_bytes(args[2]))
+      local result = require("scoper.cdb").run(job)
+      assert(require("scoper.util").atomic_write(args[3], { Json.encode(result) }))
       return
     end
-    if args[1] == "version" and (#args == 1 or (#args == 2 and args[2] == "--json")) then
-      if machine then return version end
-      io.write("Scoper ", version.version, "\n")
-      return
-    end
-    if args[1] ~= "api" or args[2] ~= "--protocol" or #args ~= 3 then fail(usage, "usage") end
-    if args[3] ~= "1" then fail("expected --protocol 1", "unsupported_protocol") end
-    local limit = 1024 * 1024
-    local bytes = io.read(limit + 1) or ""
-    if #bytes > limit then fail("request exceeds 1 MiB", "request_too_large") end
-    local parsed, request = pcall(Json.decode, bytes)
-    if not parsed then fail("invalid JSON request", "invalid_json") end
-    if type(request) == "table" and request.id ~= nil then
-      if type(request.id) ~= "string" then fail("id must be a string") end
+    local op, root, input, options
+    if api then
+      if #args ~= 3 or args[2] ~= "--protocol" or args[3] ~= "1" then
+        fail("expected api --protocol 1", "unsupported_protocol")
+      end
+      local bytes = io.read(1048577) or ""
+      if #bytes > 1048576 then fail("request exceeds 1 MiB", "request_too_large") end
+      local parsed, request = pcall(Json.decode, bytes)
+      if not parsed then fail("invalid JSON request", "invalid_json") end
+      object(request, "request", {
+        protocol = true,
+        id = true,
+        op = true,
+        project_root = true,
+        input = true,
+        if_version = true,
+      })
+      if request.id ~= nil and type(request.id) ~= "string" then fail("id must be a string") end
       id = request.id
+      if request.protocol ~= 1 then fail("expected protocol 1", "unsupported_protocol") end
+      path_value(request.project_root, "project_root")
+      root = Path.normalize(request.project_root)
+      if not Path.is_absolute(root) then fail("project_root must be absolute") end
+      input = request.input
+      if type(input) ~= "table" or Json.is_list(input) then fail("input must be an object") end
+      op, options = request.op, { format = "json", version = request.if_version }
+    else
+      if args[1] == "--help" then args[1] = "help" end
+      op, input, options = Arguments.parse(args, fail)
+      root = Path.absolute(options.root or ".", Path.cwd())
+      if options.state_dir then options.state_dir = Path.absolute(options.state_dir, Path.cwd()) end
     end
-    return execute(request)
+    if options.version ~= nil and type(options.version) ~= "string" then
+      fail("if_version must be a string")
+    end
+    return execute(op, root, input, options)
   end)
   if not ok then
-    if type(result) ~= "table" then result = { code = "internal_error", message = tostring(result), status = 5 } end
-    if machine then
-      io.write(Json.encode({ protocol = 1, id = id, ok = false,
-        error = { code = result.code, message = result.message } }), "\n")
+    if type(result) ~= "table" then
+      result = { message = tostring(result), code = "io_error", status = 5 }
+    end
+    if format == "json" or format == "jsonl" then
+      write(Json.encode({
+        protocol = 1,
+        id = id,
+        ok = false,
+        type = format == "jsonl" and "error" or nil,
+        error = { code = result.code, message = result.message },
+      }) .. "\n")
     else
       io.stderr:write(result.message, "\n")
     end
     return result.status
   end
-  if machine and result then
-    io.write(Json.encode({ protocol = 1, id = id, ok = true, result = result }), "\n")
+  if result ~= nil then
+    if format == "json" then
+      write(Json.encode({ protocol = 1, id = id, ok = true, result = result }) .. "\n")
+    else
+      write(display(result) .. "\n")
+    end
   end
-  return 0
+  return status or 0
 end
-
 return M

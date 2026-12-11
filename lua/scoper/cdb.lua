@@ -7,6 +7,7 @@
 -- background process pipeline.lua starts (cdb_worker.lua) to keep expensive
 -- database parsing/filtering out of the main loop during ordinary reloads.
 
+local Host = require("scoper.host")
 local Scope = require("scoper.scope")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
@@ -18,7 +19,7 @@ local M = {}
 -- replacement must not reuse metadata from an earlier file generation.
 local stamp_fields = { "size", "mtime_sec", "mtime_nsec", "ctime_sec", "ctime_nsec", "ino", "dev" }
 function M.stamp(path)
-  local stat = vim.uv.fs_stat(path)
+  local stat = Host.uv.fs_stat(path)
   if not stat or stat.type ~= "file" then return nil end
   return {
     size = stat.size,
@@ -56,10 +57,10 @@ function M.step_gc(size)
 end
 
 local function read_file(path, size)
-  local fd = vim.uv.fs_open(path, "r", 0)
+  local fd = Host.uv.fs_open(path, "r", 0)
   if not fd then return nil end
-  local content = vim.uv.fs_read(fd, size, 0)
-  vim.uv.fs_close(fd)
+  local content = Host.uv.fs_read(fd, size, 0)
+  Host.uv.fs_close(fd)
   if content and #content == size then return content end
 end
 
@@ -82,31 +83,34 @@ end
 -- relative `file` (some generators do) classify correctly. Absolute `file`
 -- values are passed through unchanged.
 -- ---------------------------------------------------------------------------
-function M.filter(entries, in_scope, project_root)
-  local kept, directory_cache = {}, {}
-  local last_file, last_directory, keep
-  for _, e in ipairs(entries) do
-    if type(e.file) == "string" then
-      -- Adjacent compile variants often share a translation unit. Membership
-      -- depends only on its path and the fixed scope, independent of argv.
-      if e.file ~= last_file or e.directory ~= last_directory then
-        local file = e.file
-        if type(e.directory) == "string" then
-          file = Path.absolute(file, e.directory, nil, directory_cache)
-        end
-        if project_root and not Path.is_absolute(file) then
-          file = Path.absolute(file, project_root)
-        end
-        last_file, last_directory, keep = e.file, e.directory, in_scope(file)
+local function classifier(in_scope, project_root)
+  local previous_file, previous_dir, keep
+  local directory_cache = {}
+  return function(entry)
+    if type(entry.file) ~= "string" then return false end
+    if entry.file ~= previous_file or entry.directory ~= previous_dir then
+      local path = entry.file
+      if type(entry.directory) == "string" then
+        path = Path.absolute(path, entry.directory, nil, directory_cache)
       end
-      if keep then kept[#kept + 1] = e end
+      if project_root and not Path.is_absolute(path) then
+        path = Path.absolute(path, project_root)
+      end
+      previous_file, previous_dir, keep = entry.file, entry.directory, in_scope(path)
     end
+    return keep
   end
-  return kept
+end
+function M.filter(entries, in_scope, project_root)
+  local keep, result = classifier(in_scope, project_root), {}
+  for _, entry in ipairs(entries) do
+    if keep(entry) then result[#result + 1] = entry end
+  end
+  return result
 end
 
 local function string_list(values)
-  if not vim.islist(values) then return false end
+  if not Host.is_list(values) then return false end
   for _, value in ipairs(values) do
     if type(value) ~= "string" then return false end
   end
@@ -117,18 +121,21 @@ end
 -- of objects, each with a string `file` and `directory` and a string
 -- `command` or a list of string `arguments`. A bad database is reported
 -- and the previous filtered output is left in place.
-function M.invalid(entries)
-  if not vim.islist(entries) then return "the top level is not a list" end
-  for i, e in ipairs(entries) do
-    if type(e) ~= "table" then return ("entry %d is not an object"):format(i) end
-    if type(e.file) ~= "string" or type(e.directory) ~= "string" then
-      return ("entry %d has no file or directory"):format(i)
-    end
-    if type(e.command) ~= "string" and not string_list(e.arguments) then
-      return ("entry %d has neither a command nor a list of arguments"):format(i)
-    end
+local function invalid_entry(e, i)
+  if type(e) ~= "table" or Host.is_list(e) then return ("entry %d is not an object"):format(i) end
+  if type(e.file) ~= "string" or type(e.directory) ~= "string" then
+    return ("entry %d has no file or directory"):format(i)
   end
-  return nil
+  if type(e.command) ~= "string" and not string_list(e.arguments) then
+    return ("entry %d has neither a command nor a list of arguments"):format(i)
+  end
+end
+function M.invalid(entries)
+  if not Host.is_list(entries) then return "the top level is not a list" end
+  for i, e in ipairs(entries) do
+    local bad = invalid_entry(e, i)
+    if bad then return bad end
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -147,35 +154,24 @@ end
 -- ---------------------------------------------------------------------------
 function M.run(job)
   if source_changed(job) then return stale_result() end
-  local ok, entries = false, nil
-  do
-    local contents = read_file(job.cc, job.meta.source.size)
-    if contents and not contents:find("\0", 1, true) then
-      if contents:sub(1, 3) == "\239\187\191" then contents = contents:sub(4) end
-      ok, entries = pcall(vim.json.decode, contents)
-    end
-  end
-  if source_changed(job) then return stale_result() end
-  if not ok or type(entries) ~= "table" then
-    return { info = "compile_commands.json is not valid JSON" }
-  end
-  local bad = M.invalid(entries)
-  if bad then return { info = "compile_commands.json is not a compilation database: " .. bad } end
-
-  local total = #entries
+  local keep
   if job.kind ~= "copy" then
-    entries = M.filter(entries, Scope.compile(job.scope, job.root, true, job.brackets), job.root)
+    keep = classifier(Scope.compile(job.scope, job.root, true, job.brackets), job.root)
   end
-  local kept = #entries
-  if kept < total then M.step_gc(job.meta.source.size * (total - kept) / total) end
-  -- Workers run in separate Lua processes with different table iteration orders.
-  -- Canonicalize object keys so identical commands reuse the same object.
-  local encoded = vim.json.encode(entries, { sort_keys = true })
+  local encoded, kept, total =
+    require("scoper.records").encode_file(job.cc, keep, job.require_native_directory, invalid_entry)
+  if source_changed(job) then return stale_result() end
+  if not encoded then
+    return {
+      info = "compile_commands.json is not valid JSON or is not a compilation database: "
+        .. tostring(kept),
+    }
+  end
   -- Did the database clangd will read actually change? Source-database
   -- edits affecting only entries outside this scope rewrite nothing, so
   -- automatic reload can skip restarting clangd. Different scope contents
   -- use separate directories. The meta file hashes the current output.
-  local digest = vim.fn.sha256(encoded)
+  local digest = Host.sha256(encoded)
   local changed = digest ~= job.old_digest
   -- Content-addressed outputs are immutable to cooperating writers. A newer
   -- source generation can update the advisory metadata pointer without
@@ -196,12 +192,13 @@ function M.run(job)
   -- Other editors/clangd must not observe a partially written database. Actual
   -- filesystem notifications vary by platform; correctness relies on complete
   -- publication and generation checks, not a particular watcher event sequence.
+  local absent = not Host.uv.fs_lstat(out_path)
   local out_stamp = intact_object(out_path, encoded)
   if not out_stamp then
-    local ok_w, w_err = Util.atomic_write(out_path, { encoded })
+    local ok_w, w_err = Util.atomic_write(out_path, { encoded }, absent)
     -- Windows can refuse replacement while a peer has the winning object open.
     -- Reuse it only after verifying the complete bytes and generation.
-    out_stamp = intact_object(out_path, encoded)
+    out_stamp = intact_object(out_path, encoded) or intact_object(out_path, encoded)
     if not ok_w and not out_stamp then
       return {
         info = "filter " .. w_err,
@@ -219,12 +216,19 @@ function M.run(job)
   if source_changed(job) then return stale_result() end
 
   -- Best-effort: a failed meta write just means the next run re-filters.
-  local meta = vim.tbl_extend(
-    "force",
-    job.meta,
-    { digest = digest, out_stamp = out_stamp, kept = kept, total = total }
-  )
-  Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { vim.json.encode(meta) })
+  local meta =
+    Host.merge(job.meta, { digest = digest, out_stamp = out_stamp, kept = kept, total = total })
+  local Lock = require("scoper.lock")
+  local lock = Lock.acquire(job.out_dir .. "/.scoper-meta.lock")
+  if lock then
+    local ok, why = pcall(function()
+      if not source_changed(job) then
+        Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { Host.json.encode(meta) })
+      end
+    end)
+    Lock.release(lock)
+    if not ok then return { info = "metadata publication failed: " .. tostring(why) } end
+  end
 
   if source_changed(job) then return stale_result() end
 

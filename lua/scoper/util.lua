@@ -5,6 +5,7 @@
 -- topic-specific modules instead. atomic_write (I/O) is shared by the
 -- versioned store and compilation-database publisher.
 
+local Host = require("scoper.host")
 local M = {}
 
 -- ---------------------------------------------------------------------------
@@ -75,23 +76,23 @@ end
 -- the two could silently disagree about which project is which.
 -- ---------------------------------------------------------------------------
 function M.cwd_hash(normalized_cwd)
-  return vim.fn.sha256(normalized_cwd):sub(1, 16)
+  return Host.sha256(normalized_cwd):sub(1, 16)
 end
 
 -- Create missing ancestors. A concurrent worker may create any component
 -- between our attempts, so accept EEXIST only for an actual directory.
 function M.ensure_directory(path)
-  local ok, err, code = vim.uv.fs_mkdir(path, 511)
+  local ok, err, code = Host.uv.fs_mkdir(path, 448)
   if code == "ENOENT" then
-    local parent = vim.fs.dirname(path)
+    local parent = Host.dirname(path)
     if parent and parent ~= path then
       local made, parent_err = M.ensure_directory(parent)
       if not made then return nil, parent_err end
-      ok, err, code = vim.uv.fs_mkdir(path, 511)
+      ok, err, code = Host.uv.fs_mkdir(path, 448)
     end
   end
   if code == "EEXIST" then
-    local stat = vim.uv.fs_stat(path)
+    local stat = Host.uv.fs_stat(path)
     if stat and stat.type == "directory" then return true end
   end
   return ok, err
@@ -102,28 +103,31 @@ end
 -- directory, then rename over the target. rename(2) within one
 -- filesystem publishes the completed file without exposing an intermediate
 -- partial write to readers. Filesystem notification details vary by platform.
--- The PID and a per-process counter in the suffix keep
--- two nvim instances, or two writes of one instance, from sharing a temp
--- file.
---
--- File-write failures are returned, including writefile() errors or nonzero
--- results; rename failures also return an error rather than being ignored.
---
--- Returns: ok:boolean, err:string|nil ("write failed: ..." | "rename failed: ...")
--- ---------------------------------------------------------------------------
-local write_seq = 0
-
-function M.atomic_write(path, lines)
-  write_seq = write_seq + 1
-  local tmp = ("%s.tmp.%d.%d"):format(path, vim.fn.getpid(), write_seq)
-  local wrote, res = pcall(vim.fn.writefile, lines, tmp)
-  if not wrote or res ~= 0 then
-    pcall(vim.uv.fs_unlink, tmp)
-    return false, "write failed: " .. tostring(res)
+-- mkstemp atomically creates a private sibling owned by this writer.
+function M.atomic_write(path, lines, create_only)
+  local fd, tmp = Host.uv.fs_mkstemp(path .. ".tmp.XXXXXX")
+  if not fd then return false, "write failed: " .. tostring(tmp) end
+  local data = table.concat(lines, "\n") .. "\n"
+  local count, err = Host.uv.fs_write(fd, data, 0)
+  local closed, close_error = Host.uv.fs_close(fd)
+  if count ~= #data or not closed then
+    Host.uv.fs_unlink(tmp)
+    return false, "write failed: " .. tostring(err or close_error or "incomplete write")
   end
-  local ok, err = vim.uv.fs_rename(tmp, path)
+  if create_only then
+    local installed, why, code = Host.uv.fs_link(tmp, path)
+    if
+      installed
+      or code == "EEXIST"
+      or (code ~= "ENOTSUP" and code ~= "EPERM" and code ~= "ENOSYS")
+    then
+      Host.uv.fs_unlink(tmp)
+      return installed == true, why
+    end
+  end
+  local ok, err = Host.uv.fs_rename(tmp, path)
   if not ok then
-    pcall(vim.uv.fs_unlink, tmp)
+    pcall(Host.uv.fs_unlink, tmp)
     return false, "rename failed: " .. tostring(err)
   end
   return true

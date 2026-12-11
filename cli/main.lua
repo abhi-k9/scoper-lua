@@ -8,4 +8,5 @@ package.loaders = { package.loaders[1], function(name)
   if source then return assert(loadstring(source, "@" .. path)) end
 end }
 package.preload["scoper.platform"] = function() return require("cli.platform") end
+package.preload["scoper.host"] = function() return require("cli.host") end
 return require("cli.command").run(args)

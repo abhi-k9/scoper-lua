@@ -1,5 +1,6 @@
 -- Versioned on-disk scope storage. Each instance owns its read baseline and
 -- lock; it never reaches into the active project or UI configuration.
+local Host = require("scoper.host")
 local Path = require("scoper.path")
 local Scope = require("scoper.scope")
 local Util = require("scoper.util")
@@ -10,20 +11,20 @@ local function back_up(path, contents)
   local stamp = os.date("%Y%m%d-%H%M%S")
   for n = 0, 99 do
     local backup = ("%s.corrupt-%s%s"):format(path, stamp, n > 0 and ("-" .. n) or "")
-    local fd, _, code = vim.uv.fs_open(backup, "wx", 384)
+    local fd, _, code = Host.uv.fs_open(backup, "wx", 384)
     if fd then
-      local written = vim.uv.fs_write(fd, contents, 0)
-      local closed = vim.uv.fs_close(fd)
+      local written = Host.uv.fs_write(fd, contents, 0)
+      local closed = Host.uv.fs_close(fd)
       if written == #contents and closed then return backup end
-      vim.uv.fs_unlink(backup)
+      Host.uv.fs_unlink(backup)
       return nil
     end
     if code ~= "EEXIST" then return nil end
   end
 end
 
-function M.new(root, fresh_state)
-  local data_dir = vim.fn.stdpath("data") .. "/scoper"
+function M.new(root, fresh_state, data_dir, unavailable)
+  data_dir = data_dir or Host.state_dir()
   local messages = {}
   local function notify(message, level)
     messages[#messages + 1] = { message = message, level = level }
@@ -69,102 +70,37 @@ function M.new(root, fresh_state)
   local read_reason
 
   local function read_source()
+    if unavailable then return { path = state_path, error = unavailable } end
     local path = state_path
-    local st, err, code = vim.uv.fs_stat(path)
+    local st, err, code = Host.uv.fs_stat(path)
     if not st and state_path ~= legacy_path and (code == "ENOENT" or code == "ENOTDIR") then
       path = legacy_path
-      st, err, code = vim.uv.fs_stat(path)
+      st, err, code = Host.uv.fs_stat(path)
     end
     if not st and (code == "ENOENT" or code == "ENOTDIR") then
       return { version = "missing:" .. state_path, path = path }
     end
     if st and st.type == "file" then
-      local ok, lines = pcall(vim.fn.readfile, path, "b")
+      local ok, contents = pcall(Host.read_bytes, path)
       if ok then
-        -- readfile represents a literal NUL as a newline inside a list item.
-        for i, line in ipairs(lines) do
-          lines[i] = line:gsub("\n", "\0")
-        end
-        local contents = table.concat(lines, "\n")
         return {
           path = path,
           contents = contents,
-          version = path .. "\0" .. vim.fn.sha256(contents),
+          version = path .. "\0" .. Host.sha256(contents),
         }
       end
-      err = lines
+      err = contents
     elseif st then
       err = "expected a regular file, got " .. tostring(st.type)
     end
     return { path = path, error = tostring(err) }
   end
 
-  -- Publish an already-populated directory to acquire the per-project lock.
-  -- Unlike a leased file, a live writer's lock is never expired by elapsed time.
-  -- Unique owner markers let a reclaimer/releaser remove only the owner it saw;
-  -- rmdir then cannot remove a newly published, nonempty owner's directory.
+  local Lock = require("scoper.lock")
   local function acquire_lock()
-    local path = state_path .. ".lock"
-    -- PID liveness is meaningful only on the host that created the lock.
-    local hostname = vim.uv.os_gethostname()
-    local host = hostname and hostname ~= "" and vim.fn.sha256(hostname):sub(1, 16) or nil
-    local owner = ("owner-%s-%d-%.0f"):format(host or "unknown", vim.fn.getpid(), vim.uv.hrtime())
-    local staging = path .. ".tmp-" .. owner
-    local made, err = vim.uv.fs_mkdir(staging, 448)
-    if not made then return nil, err end
-    local fd
-    fd, err = vim.uv.fs_open(staging .. "/" .. owner, "wx", 384)
-    if not fd then
-      vim.uv.fs_rmdir(staging)
-      return nil, err
-    end
-    vim.uv.fs_close(fd)
-    local function discard()
-      vim.uv.fs_unlink(staging .. "/" .. owner)
-      vim.uv.fs_rmdir(staging)
-    end
-    for _ = 1, 3 do
-      if vim.uv.fs_rename(staging, path) then return { path = path, owner = owner } end
-      local scan = vim.uv.fs_scandir(path)
-      if scan then
-        local name = vim.uv.fs_scandir_next(scan)
-        local extra = vim.uv.fs_scandir_next(scan)
-        if not name then
-          -- Published locks are never empty; this is an interrupted cleanup.
-          vim.uv.fs_rmdir(path)
-        elseif not extra then
-          local owner_host, owner_pid = name:match("^owner%-(%x+)%-(%d+)%-%d+$")
-          if not host or owner_host ~= host then
-            discard()
-            return nil, "cannot verify lock owner on this host; inspect before removing: " .. path
-          end
-          local pid = tonumber(owner_pid)
-          local called, alive, _, code
-          if pid and pid > 0 then
-            called, alive, _, code = pcall(vim.uv.kill, pid, 0)
-          end
-          if called and not alive and code == "ESRCH" then
-            if vim.uv.fs_unlink(path .. "/" .. name) then vim.uv.fs_rmdir(path) end
-          else
-            discard()
-            return nil, "another editor owns the state lock; retry after it finishes: " .. path
-          end
-        else
-          discard()
-          return nil, "unrecognized state lock; inspect it before removing: " .. path
-        end
-      elseif vim.uv.fs_lstat(path) then
-        discard()
-        return nil, "state lock is not an accessible directory: " .. path
-      end
-    end
-    discard()
-    return nil, "state is busy; retry the save"
+    return Lock.acquire(state_path .. ".lock")
   end
-
-  local function release_lock(lock)
-    if vim.uv.fs_unlink(lock.path .. "/" .. lock.owner) then vim.uv.fs_rmdir(lock.path) end
-  end
+  local release_lock = Lock.release
 
   local function read_state(source)
     read_error, read_reason = nil, nil
@@ -179,7 +115,7 @@ function M.new(root, fresh_state)
           path,
           read_error
         ),
-        vim.log.levels.ERROR
+        Host.levels.ERROR
       )
       return nil
     end
@@ -187,9 +123,9 @@ function M.new(root, fresh_state)
 
     local ok, parsed
     if not contents:find("\0", 1, true) then
-      ok, parsed = pcall(vim.json.decode, (contents:gsub("^\239\187\191", "")))
+      ok, parsed = pcall(Host.json.decode, (contents:gsub("^\239\187\191", "")))
     end
-    if not ok or type(parsed) ~= "table" or vim.islist(parsed) then
+    if not ok or type(parsed) ~= "table" or Host.is_list(parsed) then
       -- Preserve the bytes that failed to parse even if another editor
       -- publishes a replacement between the read and this backup.
       local backup = back_up(path, contents)
@@ -201,7 +137,7 @@ function M.new(root, fresh_state)
           backup and ("Using defaults; the old file is kept as " .. backup)
             or ("Could not back up " .. path .. "; saves are blocked until a successful reload")
         ),
-        vim.log.levels.WARN
+        Host.levels.WARN
       )
       if not backup then return nil end
       return fresh_state()
@@ -213,7 +149,7 @@ function M.new(root, fresh_state)
       read_reason = "unsupported_schema"
       notify(
         "Scoper: " .. read_error .. ". Upgrade Scoper or explicitly restore a supported state file.",
-        vim.log.levels.ERROR
+        Host.levels.ERROR
       )
       return nil
     end
@@ -243,24 +179,27 @@ function M.new(root, fresh_state)
         sc.exclude = type(sc.exclude) == "table" and strings(sc.exclude) or {}
       end
     end
-    if vim.tbl_isempty(parsed.scopes) then parsed.scopes.default = fresh_scope() end
+    if not next(parsed.scopes) then parsed.scopes.default = fresh_scope() end
     if type(parsed.active) ~= "string" or not parsed.scopes[parsed.active] then
       parsed.active = Scope.fallback_name(parsed.scopes)
     end
     parsed.enabled = parsed.enabled == true
     return parsed
   end
-  local function save(state)
-    local ok, err, lock
+  local function save(state, guard)
+    local ok, err, lock, reason
     if read_error then
       ok, err = false, read_error
     else
       local called
-      called, ok, err = pcall(function()
+      called, ok, err, reason = pcall(function()
         local made, mkdir_err = Util.ensure_directory(data_dir)
         if not made then return false, mkdir_err end
         lock, err = acquire_lock()
-        if not lock then return false, err end
+        if not lock then return false, err, "busy" end
+        if guard and not guard() then
+          return false, "state migration changed; reload before saving", "conflict"
+        end
         local source = read_source()
         if source.error then
           read_error = source.error
@@ -277,11 +216,11 @@ function M.new(root, fresh_state)
         end
         -- Legacy callers can still provide the old in-memory shape. New
         -- publications always carry the current schema without mutating them.
-        local publication = vim.deepcopy(state)
+        local publication = Host.copy(state)
         publication.schema_version = M.SCHEMA_VERSION
-        local encoded = vim.json.encode(publication)
+        local encoded = Host.json.encode(publication)
         local written, write_err = Util.atomic_write(state_path, { encoded })
-        if written then file_version = state_path .. "\0" .. vim.fn.sha256(encoded .. "\n") end
+        if written then file_version = state_path .. "\0" .. Host.sha256(encoded .. "\n") end
         return written, write_err
       end)
       if not called then
@@ -298,14 +237,17 @@ function M.new(root, fresh_state)
               and "The change applies to this session only; reload state explicitly before saving."
             or "The change applies to this session only, until a later change saves."
         ),
-        vim.log.levels.ERROR
+        Host.levels.ERROR
       )
-      return false, err, read_reason or "io_error"
+      return false, err, read_reason or reason or "io_error"
     end
     return true, nil, "saved"
   end
 
   return {
+    acquire = acquire_lock,
+    release = release_lock,
+    legacy_path = legacy_path,
     path = function()
       return state_path
     end,
@@ -327,6 +269,10 @@ function M.new(root, fresh_state)
       return pending
     end,
   }
+end
+
+function M.open(root, fresh_state, options)
+  return require("scoper.migration").open(M, root, fresh_state, options.state_dir)
 end
 
 return M

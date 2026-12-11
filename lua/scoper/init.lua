@@ -77,31 +77,17 @@ local defaults = {
 
 M.config = vim.deepcopy(defaults)
 
--- Dictionary settings merge; list values, including {}, replace as a unit.
-local dictionaries =
-  { project_config = true, project = true, compilation_database = true, lsp = true }
-local function merge(base, overrides)
-  for key, value in pairs(overrides) do
-    if
-      type(value) == "table"
-      and type(base[key]) == "table"
-      and (dictionaries[key] or (not vim.islist(value) and not vim.islist(base[key])))
-    then
-      merge(base[key], value)
-    else
-      base[key] = vim.deepcopy(value)
-    end
-  end
-  return base
-end
+local merge = require("scoper.project_config").merge
 
 local base_options = {}
 local project_documents = {}
 
 local function setup(opts, root, document)
   assert(opts == nil or type(opts) == "table", "Scoper setup options must be a table")
-  local base = merge(vim.deepcopy(defaults), opts or {})
   local Project = require("scoper.project_config")
+  local user, user_err = Project.user()
+  if not user then vim.notify("Scoper user config: " .. tostring(user_err), vim.log.levels.WARN) end
+  local base = merge(merge(vim.deepcopy(defaults), (user or {}).settings or {}), opts or {})
   Project.validate({ version = 1, settings = base.project_config.overrides })
   State().configure_project(base.project and base.project.root)
   root = root or State().resolve_root()
@@ -121,7 +107,8 @@ local function setup(opts, root, document)
     project_documents[key] = next(document) and vim.deepcopy(document) or nil
   end
   M.project_config_status = { path = Project.path(root), error = err }
-  M.config = merge(merge(base, document.settings or {}), base.project_config.overrides or {})
+  local effective = merge(merge(base, document.settings or {}), (user or {}).overrides or {})
+  M.config = merge(effective, base.project_config.overrides or {})
   State().default_excludes = vim.deepcopy(M.config.default_excludes or {})
   State().project_defaults = vim.deepcopy(document)
   local previous_lsp = package.loaded["scoper.lsp"]
