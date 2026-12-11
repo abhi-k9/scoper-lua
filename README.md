@@ -1,54 +1,58 @@
 # Scoper for Neovim and the command line
 
-Scoper limits file search, grep and clangd compilation databases to named project scopes. The Neovim plugin lives at the root of this checkout. The standalone executable shares its path and scope matcher with the plugin.
+Scoper limits file searches, grep results and clangd compilation databases to named project scopes. The plugin and standalone executable share their matcher, project state, writer locks and compilation database preparation.
 
-## Use the plugin
+## Install
 
-Add this checkout to Neovim’s runtime path or install it with your plugin manager. Run `:ScoperNew render`, `:ScoperAdd src/render`, and `:ScoperToggle` to enable a scope. Use `:ScoperFind` to search it. The [Neovim guide](docs/neovim.md) covers installation, scope management, pickers and clangd.
+Download and unpack the archive for your platform from [GitHub Releases](https://github.com/abhi-k9/scoper-lua/releases). Add its `bin` directory to PATH. Each archive includes Scoper, ripgrep, the Neovim plugin, the Fresh picker, the pinned Luvi runtime and its notices. The Linux x86-64 archive requires glibc and also runs in glibc-based WSL distributions. macOS has separate arm64 and x86-64 archives. Windows uses the x64 ZIP.
 
-## Build the standalone matcher
-
-Run these commands from the checkout with Python 3.9 or newer. The first command downloads the checksum-pinned Luvi 2.15.0 runtime. For an offline build, pass an existing Luvi executable to the second command. On Windows, use filenames ending in `.exe` for both executables.
+Verify the downloaded checksum manifest with the GitHub CLI. Compare your archive with its entry in that manifest. For example, on Linux run these commands in the download directory.
 
 ```sh
-python validation/runtime.py ./luvi
-python scripts/build.py --luvi ./luvi --output ./scoper
+gh attestation verify SHA256SUMS --repo abhi-k9/scoper-lua --bundle SHA256SUMS.sigstore.json
+sha256sum --ignore-missing --check SHA256SUMS
+```
+
+On macOS, use `shasum -a 256 <archive>`. In PowerShell, use `Get-FileHash <archive> -Algorithm SHA256`. To uninstall, remove the unpacked directory and its PATH entry. To roll back, point PATH and the editor at the previous installation. Project state persists separately. Follow the [state migration procedure](docs/interface.md#state-migration) if a storage cutover also needs to be reversed.
+
+## Try a scope
+
+Run these commands from a project containing a `src` directory.
+
+```sh
+scoper scope create render
+scoper include add src
+scoper exclude add '**/generated/**'
+scoper scope enable
+scoper files
+scoper grep -F -e viewport
+scoper status --json
+```
+
+Add the unpacked directory to Neovim’s runtime path or install `abhi-k9/scoper-lua` with your plugin manager. Open the same project root and run `:ScoperFind`. The default store is the per-project store used by Neovim. Existing installations can share an explicit directory through `SCOPER_STATE_DIR`. The [Neovim guide](docs/neovim.md) covers commands, pickers and clangd.
+
+Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` directory shown by `fresh --cmd config paths`. With Scoper on the workspace PATH, restart Fresh and run **Scoper: Find File**. Choose a saved scope, filter its files by typing, and select a result to open it. The picker leaves the active scope and clangd configuration intact.
+
+## Build and test
+
+The release includes all inputs for an offline rebuild with Python 3.9 or newer.
+
+```sh
+python scripts/build.py --luvi runtime/luvi --output ./scoper
 ./scoper version --json
 ```
 
-Use `scoper api --protocol 1` to submit one UTF-8 JSON request on stdin. It supports `scope.match` for batch membership and `scope.query` for bounded search roots. See the [protocol and request example](docs/interface.md).
-
-## Test this checkout
+On Windows, use `runtime/luvi.exe` and `scoper.exe`. In a source checkout, first run `python validation/runtime.py ./luvi` to download and verify the pinned runtime. A source build discovers ripgrep beside the executable or on PATH.
 
 ```sh
 nvim --headless --noplugin -u NONE -l tests/run.lua
+python validation/workflows.py ./scoper
 python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
 ```
 
-The headless suite downloads a commit-pinned Plenary on its first run. The second command requires Git and ripgrep. It exercises both compilation database writers and verifies their output against an independent Python oracle. CI also builds the packaged matcher and compares it with the historical Neovim implementation on Linux, macOS and Windows.
+The editor suite uses Neovim 0.12.6 and downloads a commit-pinned Plenary on first use. CI exercises the reference matcher, shared storage, both database worker transports, concurrent publishers and an offline install/rebuild on native targets.
 
-The extracted plugin incorporates fixes from the [maintained host plugin at the reviewed revision](https://github.com/abhi-k9/nvim-config/tree/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/scoper.nvim).
-
-## Design and reference material
-
-- [Existing behavior and dependency boundaries](docs/reference-behavior.md)
-- [Reference tests, performance and confirmed issues](docs/validation.md)
-- [Architecture decision, alternatives and storage migration](docs/architecture.md)
-- [Proposed CLI and versioned machine interface](docs/interface.md)
-- [Implementation sequence and editor feasibility](docs/rollout.md)
-
-## Reproduce the baseline
-
-Use Python 3.9+, Git, Neovim 0.12.6 and ripgrep. Run from this repository. The checkout commands require network access. An existing clean checkout at the same revision works offline.
-
-```sh
-git clone https://github.com/abhi-k9/nvim-config.git reference
-git -C reference checkout --detach f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32
-python validation/baseline.py reference --runs 25
-```
-
-The driver checks the Git revision and plugin working tree, creates temporary stores and caches, generates two C++ builds and compares the filtered databases to an independently constructed expected sequence. It verifies both source files byte-for-byte, both command representations, arguments with spaces, response files, duplicate translation units, cache reuse, captured scope lifetime, build selection, toggle and reload. Each sample starts a fresh editor. Concurrent runs share cache storage across real editor and worker processes. `--strict` additionally requires a single output digest and zero cold directory-creation failures. Unexpected errors and incorrect outputs always fail. The historical timing profiles contain raw samples for [4,096 files](validation/linux-baseline.json) and [32,768 files](validation/linux-large.json).
-
-Run the historical plugin suite from the reference checkout's `scoper.nvim` directory with `nvim --headless --noplugin -u NONE -l tests/run.lua`. From the reference checkout root, run `nvim --headless --noplugin -u NONE -l scoper.nvim/tests/run.lua tests/scoper_telescope_spec.lua` for real host integration. Substitute `tests/scoper_explorer_spec.lua` for explorer behavior. The reference suite normally fetches Plenary on the first run. The workflow preseeds the observed revision. Host tests additionally need the plugins from the reference lockfile, or the host's documented offline seed.
-
-The GitHub Actions matrix runs the reference suite and a smaller generated fixture on Linux, macOS and Windows. Wall-clock thresholds belong on matched machines. The matrix checks correctness.
+- [CLI commands, machine protocol and state migration](docs/interface.md)
+- [Architecture and compatibility decisions](docs/architecture.md)
+- [Validation results and measurement methods](docs/validation.md)
+- [Rollout and editor integrations](docs/rollout.md)

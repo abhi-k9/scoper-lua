@@ -195,17 +195,27 @@ end
 
 M._worker_timeout = 120000
 
-local job_seq, warned_fallback = 0, false
+local live_workers = {}
+local warned_fallback = false
+function M.cancel_workers()
+  for worker in pairs(live_workers) do
+    worker.cancelled = true
+    if worker.process then pcall(worker.process.kill, worker.process, 9) end
+  end
+end
 
 -- Calls cb(result) on the main loop, exactly once.
 local function run_in_background(job, cb, opts)
-  job_seq = job_seq + 1
-  local base = ("%s/.scoper-job-%d-%d"):format(job.out_dir, vim.fn.getpid(), job_seq)
-  local job_path, result_path = base .. ".json", base .. ".result.json"
+  local worker = {}
+  local directory, job_path, result_path
   local started = vim.uv.hrtime()
   local function cleanup(outcome)
-    os.remove(job_path)
-    os.remove(result_path)
+    live_workers[worker] = nil
+    if directory then
+      os.remove(job_path)
+      os.remove(result_path)
+      vim.uv.fs_rmdir(directory)
+    end
     runtime._last_worker = { outcome = outcome, ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
   end
   local function run_here(why)
@@ -239,13 +249,24 @@ local function run_in_background(job, cb, opts)
       warn = "Scoper LSP: cannot create filter cache: " .. tostring(mkdir_error),
     })
   end
-  local wrote, write_result = pcall(vim.fn.writefile, { vim.json.encode(job) }, job_path)
-  if not wrote or write_result ~= 0 then return run_here("can't write " .. job_path) end
+  directory = vim.uv.fs_mkdtemp(job.out_dir .. "/.scoper-job-XXXXXX")
+  if not directory then return run_here("cannot create private worker directory") end
+  job_path, result_path = directory .. "/request.json", directory .. "/result.json"
+  local wrote, write_error = Util.atomic_write(job_path, { vim.json.encode(job) })
+  if not wrote then return run_here(write_error) end
   local timeout = runtime._worker_timeout
+  if opts and opts.no_sync then
+    timeout = math.min(timeout, (config().lsp or {}).prepare_timeout_ms or 5000)
+  end
   local ok, err = pcall(function()
     local cmd = runtime._worker_cmd(job_path, result_path)
-    vim.system(cmd, { text = true, timeout = timeout }, function(proc)
+    live_workers[worker] = true
+    worker.process = vim.system(cmd, { text = true, timeout = timeout }, function(proc)
       vim.schedule(function()
+        if worker.cancelled then
+          cleanup("cancelled")
+          return cb({ obsolete = true })
+        end
         if proc.code == 0 and (proc.signal or 0) == 0 then
           local res = read_json(result_path)
           if not res or type(res.info) ~= "string" then return run_here("invalid worker result") end

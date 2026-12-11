@@ -73,9 +73,15 @@ local function locked(store, fn)
 end
 function M.open(Store, root, fresh, directory)
   local origin = Store.new(root, fresh, directory)
-  local active, stamp = read_marker(origin)
-  local target = active and Store.new(root, fresh, active.target) or origin
-  if active then assert(regular(target.path()), "activated state is missing") end
+  local ok, target, stamp = pcall(function()
+    local active, marker_bytes = read_marker(origin)
+    if not active then return origin, marker_bytes end
+    local current = Store.new(root, fresh, active.target)
+    local source = assert(regular(current.path()), "activated state is missing")
+    validate(source)
+    return current, marker_bytes
+  end)
+  if not ok then return Store.new(root, fresh, directory, tostring(target)) end
   target.activation = stamp or ""
   local save = target.save
   local function unchanged()
@@ -151,18 +157,13 @@ function M.run(root, from, dest, dry_run, rollback)
         "target changed after cutover; reconcile before rollback"
       )
       if not dry_run then
-        assert(
-          Util.atomic_write(
-            marker(origin),
-            {
-              Host.json.encode({
-                version = 1,
-                active = false,
-                generation = Host.sha256(Host.json.encode(activation)),
-              }),
-            }
-          )
-        )
+        assert(Util.atomic_write(marker(origin), {
+          Host.json.encode({
+            version = 1,
+            active = false,
+            generation = Host.sha256(Host.json.encode(activation)),
+          }),
+        }))
       end
       return report
     end

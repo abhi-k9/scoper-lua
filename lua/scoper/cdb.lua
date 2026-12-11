@@ -192,12 +192,13 @@ function M.run(job)
   -- Other editors/clangd must not observe a partially written database. Actual
   -- filesystem notifications vary by platform; correctness relies on complete
   -- publication and generation checks, not a particular watcher event sequence.
+  local absent = not Host.uv.fs_lstat(out_path)
   local out_stamp = intact_object(out_path, encoded)
   if not out_stamp then
-    local ok_w, w_err = Util.atomic_write(out_path, { encoded })
+    local ok_w, w_err = Util.atomic_write(out_path, { encoded }, absent)
     -- Windows can refuse replacement while a peer has the winning object open.
     -- Reuse it only after verifying the complete bytes and generation.
-    out_stamp = intact_object(out_path, encoded)
+    out_stamp = intact_object(out_path, encoded) or intact_object(out_path, encoded)
     if not ok_w and not out_stamp then
       return {
         info = "filter " .. w_err,

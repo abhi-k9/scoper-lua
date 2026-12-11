@@ -71,7 +71,8 @@ def pack(tree, output, windows):
 
 
 def main(runtime, out):
-    target, digest = RIPGREP[platform.system(), platform.machine().lower()]
+    rg_target, digest = RIPGREP[platform.system(), platform.machine().lower()]
+    target = "x86_64-unknown-linux-gnu" if platform.system() == "Linux" else rg_target
     windows = os.name == "nt"
     suffix = ".exe" if windows else ""
     out.mkdir(parents=True, exist_ok=True)
@@ -92,7 +93,7 @@ def main(runtime, out):
         build(runtime, binary)
         probe = json.loads(subprocess.check_output([binary, "version", "--json"]))["result"]
         version = probe["version"]
-        ripgrep(target, digest, tree, suffix)
+        ripgrep(rg_target, digest, tree, suffix)
         (tree / "DEPENDENCIES.json").write_text(json.dumps({
             "version": version, "target": target, "luvi": "2.15.0",
             "luvi_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
@@ -109,7 +110,11 @@ def main(runtime, out):
         root = base / "sample"
         root.mkdir()
         (root / "sample.cpp").touch()
-        result = json.loads(subprocess.check_output([installed, "files", "--json"], cwd=root, env=env))
+        subprocess.run([install / "bin" / ("rg" + suffix), "--version"], cwd=root, env=env, check=True)
+        probe = subprocess.run([installed, "files", "--json"], cwd=root, env=env, capture_output=True)
+        if probe.returncode:
+            raise RuntimeError(f"offline files exited {probe.returncode}: {probe.stdout!r} {probe.stderr!r}")
+        result = json.loads(probe.stdout)
         assert result["result"]["count"] == 1, result
         rebuilt = base / binary.name
         subprocess.run([sys.executable, install / "scripts/build.py", "--luvi",

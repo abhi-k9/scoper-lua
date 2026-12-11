@@ -104,7 +104,7 @@ end
 -- filesystem publishes the completed file without exposing an intermediate
 -- partial write to readers. Filesystem notification details vary by platform.
 -- mkstemp atomically creates a private sibling owned by this writer.
-function M.atomic_write(path, lines)
+function M.atomic_write(path, lines, create_only)
   local fd, tmp = Host.uv.fs_mkstemp(path .. ".tmp.XXXXXX")
   if not fd then return false, "write failed: " .. tostring(tmp) end
   local data = table.concat(lines, "\n") .. "\n"
@@ -113,6 +113,17 @@ function M.atomic_write(path, lines)
   if count ~= #data or not closed then
     Host.uv.fs_unlink(tmp)
     return false, "write failed: " .. tostring(err or close_error or "incomplete write")
+  end
+  if create_only then
+    local installed, why, code = Host.uv.fs_link(tmp, path)
+    if
+      installed
+      or code == "EEXIST"
+      or (code ~= "ENOTSUP" and code ~= "EPERM" and code ~= "ENOSYS")
+    then
+      Host.uv.fs_unlink(tmp)
+      return installed == true, why
+    end
   end
   local ok, err = Host.uv.fs_rename(tmp, path)
   if not ok then

@@ -134,7 +134,7 @@ function M.read(root)
   return M.read_file(M.path(root))
 end
 
-function M.read_file(path)
+function M.read_file(path, validate)
   local stat, err, code = Host.uv.fs_lstat(path)
   if not stat then
     if code == "ENOENT" then return {} end
@@ -160,10 +160,29 @@ function M.read_file(path)
     assert(#contents == opened.size, "incomplete project config read")
     -- The JSON decoder accepts a complete prefix before a raw NUL.
     assert(not contents:find("\0", 1, true), "raw NUL in project config")
-    return M.validate(Host.json.decode(contents), true)
+    return (validate or M.validate)(Host.json.decode(contents), true)
   end)
   if not ok then return nil, tostring(doc) end
   return doc
+end
+
+function M.user()
+  return M.read_file(Host.portable_dir("config") .. "/config.json", function(doc)
+    assert(
+      type(doc) == "table" and not Host.is_list(doc) and doc.version == 1,
+      "invalid user config"
+    )
+    for key in pairs(doc) do
+      assert(
+        key == "version" or key == "settings" or key == "overrides",
+        "unknown user setting: " .. key
+      )
+    end
+    for _, key in ipairs({ "settings", "overrides" }) do
+      M.validate({ version = 1, settings = doc[key] }, true)
+    end
+    return doc
+  end)
 end
 
 function M.export(root, doc, overwrite)

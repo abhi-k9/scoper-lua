@@ -85,7 +85,7 @@ local project_documents = {}
 local function setup(opts, root, document)
   assert(opts == nil or type(opts) == "table", "Scoper setup options must be a table")
   local Project = require("scoper.project_config")
-  local user, user_err = Project.read_file(require("scoper.locations")("config") .. "/config.json")
+  local user, user_err = Project.user()
   if not user then vim.notify("Scoper user config: " .. tostring(user_err), vim.log.levels.WARN) end
   local base = merge(merge(vim.deepcopy(defaults), (user or {}).settings or {}), opts or {})
   Project.validate({ version = 1, settings = base.project_config.overrides })
@@ -107,7 +107,8 @@ local function setup(opts, root, document)
     project_documents[key] = next(document) and vim.deepcopy(document) or nil
   end
   M.project_config_status = { path = Project.path(root), error = err }
-  M.config = merge(merge(base, document.settings or {}), base.project_config.overrides or {})
+  local effective = merge(merge(base, document.settings or {}), (user or {}).overrides or {})
+  M.config = merge(effective, base.project_config.overrides or {})
   State().default_excludes = vim.deepcopy(M.config.default_excludes or {})
   State().project_defaults = vim.deepcopy(document)
   local previous_lsp = package.loaded["scoper.lsp"]

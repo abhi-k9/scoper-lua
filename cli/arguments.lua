@@ -38,6 +38,7 @@ local values = {
   ["-e"] = "pattern",
 }
 local flags = {
+  ["--fallback"] = "fallback",
   ["--dry-run"] = "dry_run",
   ["--rollback"] = "rollback",
   ["--overwrite"] = "overwrite",

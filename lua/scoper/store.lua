@@ -23,7 +23,7 @@ local function back_up(path, contents)
   end
 end
 
-function M.new(root, fresh_state, data_dir)
+function M.new(root, fresh_state, data_dir, unavailable)
   data_dir = data_dir or Host.state_dir()
   local messages = {}
   local function notify(message, level)
@@ -70,6 +70,7 @@ function M.new(root, fresh_state, data_dir)
   local read_reason
 
   local function read_source()
+    if unavailable then return { path = state_path, error = unavailable } end
     local path = state_path
     local st, err, code = Host.uv.fs_stat(path)
     if not st and state_path ~= legacy_path and (code == "ENOENT" or code == "ENOTDIR") then

@@ -19,9 +19,10 @@ end
 function M.open(root, directory)
   local doc, err = Project.read(root)
   if not doc then M.fail(tostring(err), "invalid_project_config") end
-  local defaults, user_err = Project.read_file(Host.portable_dir("config") .. "/config.json")
+  local defaults, user_err = Project.user()
   if not defaults then M.fail(tostring(user_err), "invalid_user_config") end
   local config = Project.merge(Host.copy(defaults.settings or {}), doc.settings or {})
+  Project.merge(config, defaults.overrides or {})
   local session = require("scoper.session").new({
     state_dir = directory,
     fixed_snapshot = true,
@@ -49,28 +50,49 @@ local function selection(project)
   if project.session.database() then opts.path = project.session.database() end
   return require("scoper.database").resolve(project.root, opts, nil, false)
 end
-local function database(project, op)
+local function database(project, op, fallback)
   local mode = (project.config.lsp or {}).mode or "filtered"
   local selected = selection(project)
   if op == "database.list" or op == "database.current" then return selected end
   if mode == "native" or mode == "disabled" then
     return { mode = mode, directory = Json.null, argv = {} }
   end
-  if not selected.path then
-    M.fail(selected.reason, selected.ambiguous and "ambiguous_database" or "missing_database", 4)
+  local function unavailable(message, code)
+    if not fallback then M.fail(message, code, 4) end
+    local canonical = selected.path and selected.path:match("[^/]+$") == "compile_commands.json"
+    local directory = canonical and Host.dirname(selected.path) or nil
+    return {
+      mode = mode,
+      directory = directory or Json.null,
+      freshness = "unavailable",
+      disposition = directory and "full_database" or "native",
+      diagnostic = message,
+      argv = directory and { "--compile-commands-dir=" .. directory } or {},
+    }
   end
-  local result, job = require("scoper.preparation").plan(
-    project.session,
-    project.cache,
-    mode,
-    selected,
-    function()
-      return token(project.store)
+  if not selected.path then
+    return unavailable(
+      selected.reason,
+      selected.ambiguous and "ambiguous_database" or "missing_database"
+    )
+  end
+  local result
+  for _ = 1, 2 do
+    local job
+    result, job = require("scoper.preparation").plan(
+      project.session,
+      project.cache,
+      mode,
+      selected,
+      function()
+        return token(project.store)
+      end
+    )
+    if job then
+      job.require_native_directory = true
+      result = require("scoper.cdb").run(job)
     end
-  )
-  if job then
-    job.require_native_directory = true
-    result = require("scoper.cdb").run(job)
+    if not result.stale_source and not result.stale_output then break end
   end
   local dir = result.dir
   if not dir then
@@ -81,7 +103,7 @@ local function database(project, op)
     then
       dir = Host.dirname(selected.path)
     else
-      M.fail(result.info or selected.reason, "prepare_failed", 4)
+      return unavailable(result.info or selected.reason, "prepare_failed")
     end
   end
   return {
@@ -120,6 +142,11 @@ function M.run(project, op, input, expected)
   end
   if op == "scope.toggle" and not expected then M.fail("toggle needs if_version from status") end
   local name = input.name
+  if methods[op] then
+    for _, path in ipairs(input.paths or { input.path }) do
+      if not Json.valid_utf8(path) then M.fail("schema v1 requires UTF-8 for saved paths") end
+    end
+  end
   if op == "scope.list" then
     return { names = state.scope_names(), active = state.active_name(), version = current }
   end
@@ -215,7 +242,9 @@ function M.run(project, op, input, expected)
     end
     return result
   end
-  if op:match("^database%.") or op == "lsp.clangd-config" then return database(project, op) end
+  if op:match("^database%.") or op == "lsp.clangd-config" then
+    return database(project, op, input.fallback)
+  end
   M.fail("unknown operation", "unsupported_operation")
 end
 return M

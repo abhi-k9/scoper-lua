@@ -58,6 +58,8 @@ local function match(op, root, input)
 end
 
 local fields = {
+  ["database.prepare"] = { fallback = "boolean?" },
+  ["lsp.clangd-config"] = { fallback = "boolean?" },
   ["scope.create"] = { name = "string" },
   ["scope.delete"] = { name = "string" },
   ["scope.select"] = { name = "string" },
