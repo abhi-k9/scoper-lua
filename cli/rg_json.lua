@@ -34,7 +34,7 @@ function M.begin(line)
 end
 function M.match(line, machine)
   local path, contents, lineno, submatches, start = event:match(line)
-  if path then
+  if path and #start <= 15 then
     if not machine then
       return {
         path = unquote(path),

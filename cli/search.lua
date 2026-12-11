@@ -70,7 +70,8 @@ end
 local function run(root, args, separator, row, flush)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
   local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
-  child = spawn(
+  local spawn_error, spawn_code
+  child, spawn_error, spawn_code = spawn(
     { args = args, cwd = root, stdio = { nil, stdout, stderr }, hide = true },
     function(code, sig)
       exit, signal = code, sig
@@ -81,7 +82,7 @@ local function run(root, args, separator, row, flush)
     stdout:close()
     stderr:close()
     uv.run()
-    return nil, "ripgrep is unavailable", 4
+    return nil, spawn_error or "ripgrep is unavailable", 4, spawn_code
   end
   local watchers = {}
   local function stop(err)
@@ -155,6 +156,9 @@ function M.run(project, op, input, emit, flush, encoded_match)
     args[#args + 1] = "-e"
     args[#args + 1] = input.pattern
   else
+    -- File enumeration has no file contents to search in parallel.
+    args[#args + 1] = "--threads"
+    args[#args + 1] = "1"
     args[#args + 1] = "--files"
     args[#args + 1] = "--null"
   end
@@ -175,62 +179,84 @@ function M.run(project, op, input, emit, flush, encoded_match)
     count = count + 1
     emit(data)
   end
-  -- One operand per child also accommodates scopes exceeding the Windows
-  -- command-line limit and explicit ignored files underneath another root.
-  for _, operand in ipairs(roots) do
-    args[#args + 1] = operand
-    local accept = false
-    local function eligible(path)
-      local key = seen and Path.key(path)
-      if seen and seen[key] then return false end
-      if not query.matches(path) then return false end
-      if seen then seen[key] = true end
-      return true
+  local accept = false
+  local function eligible(path)
+    local key = seen and Path.key(path)
+    if seen and seen[key] then return false end
+    if not query.matches(path) then return false end
+    if seen then seen[key] = true end
+    return true
+  end
+  local function handle(line)
+    if not grep then
+      if eligible(line) then record(line) end
+      return
     end
-    local ok, err, status = run(project.root, args, grep and "\n" or "\0", function(line)
-      if not grep then
-        if eligible(line) then record(line) end
+    -- rg also emits per-file statistics, including for rejected files.
+    -- Its compact event tag lets us skip payloads that cannot produce a row.
+    local tag = line:match('^{"type":"(%w+)"')
+    if tag and tag ~= "begin" and (tag ~= "match" or not accept) then return end
+    if tag == "begin" then
+      local path = rg_json.begin(line)
+      if path then
+        accept = eligible(path)
         return
       end
-      -- rg also emits per-file statistics, including for rejected files.
-      -- Its compact event tag lets us skip payloads that cannot produce a row.
-      local tag = line:match('^{"type":"(%w+)"')
-      if tag and tag ~= "begin" and (tag ~= "match" or not accept) then return end
-      if tag == "begin" then
-        local path = rg_json.begin(line)
-        if path then
-          accept = eligible(path)
-          return
+    elseif tag == "match" then
+      local row = rg_json.match(line, encoded_match)
+      if row then
+        count = count + 1
+        if encoded_match then
+          encoded_match(row)
+        else
+          emit(row)
         end
-      elseif tag == "match" then
-        local row = rg_json.match(line, encoded_match)
-        if row then
-          count = count + 1
-          if encoded_match then
-            encoded_match(row)
-          else
-            emit(row)
-          end
-          return
-        end
+        return
       end
-      local event = Json.decode(line)
-      local data = event.data
-      if event.type == "begin" then
-        accept = eligible(data.path.text or M.path(data.path))
-      elseif event.type == "match" and accept then
-        record({
-          type = "match",
-          path = data.path.text or data.path,
-          line = data.line_number,
-          column = data.submatches[1].start + 1,
-          text = data.lines.text or data.lines,
-          spans = data.submatches,
-        })
-      end
-    end, flush)
-    args[#args] = nil
-    if not ok then
+    end
+    local event = Json.decode(line)
+    local data = event.data
+    if event.type == "begin" then
+      accept = eligible(data.path.text or M.path(data.path))
+    elseif event.type == "match" and accept then
+      record({
+        type = "match",
+        path = data.path.text or data.path,
+        line = data.line_number,
+        column = data.submatches[1].start + 1,
+        text = data.lines.text or data.lines,
+        spans = data.submatches,
+      })
+    end
+  end
+
+  -- Pass explicit operands through unchanged (including ignored files selected
+  -- under another root). Keep argv bounded after Windows quoting/UTF-16, and
+  -- retry a rejected batch individually if the process environment limits it.
+  local fixed = #args
+  local fixed_bytes = 0
+  for _, arg in ipairs(args) do
+    fixed_bytes = fixed_bytes + #arg + 3
+  end
+  local first, single = 1, false
+  while first <= #roots do
+    local next_root, bytes = first, fixed_bytes
+    repeat
+      local path = roots[next_root]
+      args[#args + 1] = path
+      bytes = bytes + #path + 3
+      next_root = next_root + 1
+    until not roots[next_root] or single or bytes + #roots[next_root] + 3 > 8192
+    accept = false
+    local ok, err, status, code = run(project.root, args, grep and "\n" or "\0", handle, flush)
+    for i = #args, fixed + 1, -1 do
+      args[i] = nil
+    end
+    if ok then
+      first = next_root
+    elseif (code == "E2BIG" or code == "ENAMETOOLONG") and next_root > first + 1 then
+      single = true
+    else
       fail(
         err,
         status == 4 and "missing_dependency" or (status == 130 and "cancelled" or "search_failed"),

@@ -81,6 +81,17 @@ def exercise(executable, nvim):
             assert decoded == unusual
             os.unlink(unusual)
 
+        # Batch overlapping roots while honoring an explicitly selected ignored file.
+        (src / ".ignore").write_text("ignored.cpp\n", encoding="utf-8")
+        (src / "ignored.cpp").write_text("hit twice: hit\n", encoding="utf-8")
+        invoke("include", "add", "src/one.cpp", "src/ignored.cpp")
+        found = invoke("files")["records"]
+        assert sorted(Path(r["path"]).name for r in found) == ["ignored.cpp", "one.cpp"]
+        matches = invoke("grep", "-F", "-e", "hit")["records"]
+        assert sorted(Path(r["path"]).name for r in matches) == ["ignored.cpp", "one.cpp"]
+        assert all(len(row["spans"]) == 2 for row in matches)
+        invoke("include", "remove", "src/one.cpp", "src/ignored.cpp")
+
         state_path = Path(info["state_path"])
         state = json.loads(state_path.read_bytes())
         tracking_id = 123456789012345678901234567890123
