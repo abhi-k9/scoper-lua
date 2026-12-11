@@ -11,7 +11,8 @@ local function executable()
   -- Resolve Windows PATH explicitly so CreateProcess never adds the project
   -- directory ahead of the user's configured search locations.
   for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
-    local candidate = Path.absolute(name, dir:gsub('^"(.*)"$', "%1"))
+    local directory = dir:gsub('^"(.*)"$', "%1")
+    local candidate = Path.absolute(name, Path.absolute(directory))
     local stat = uv.fs_stat(candidate)
     if stat and stat.type == "file" then return candidate end
   end
