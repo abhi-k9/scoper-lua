@@ -814,9 +814,21 @@ describe("scoper.lsp clangd config", function()
   end)
 
   it("keeps the native clangd working directory and honors an explicit override", function()
+    -- Ask this editor's argv launcher what it would pass to the transport.
+    -- Stop at that boundary so the test needs no installed language server.
+    local native, capture = nil, vim.lsp.rpc.start
+    vim.lsp.rpc.start = function(_, _, opts)
+      native = opts
+      error("finished native cwd probe")
+    end
+    vim.lsp.start({ name = "scoper-cwd-probe", cmd = { "clangd" }, root_dir = p.root }, {
+      attach = false,
+      silent = true,
+    })
+    vim.lsp.rpc.start = capture
+    assert.is_table(native)
     lsp._apply({ "clangd" })
-    local expected = vim.fn.has("nvim-0.13") == 1 and p.root or nil
-    assert.equals(expected, spawn(p.root).opts.cwd)
+    assert.equals(native.cwd, spawn(p.root).opts.cwd)
     assert.equals(p.root .. "/src", spawn(p.root, p.root .. "/src").opts.cwd)
     assert.is_nil(spawn(nil).opts.cwd)
   end)

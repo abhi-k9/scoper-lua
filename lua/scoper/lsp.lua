@@ -155,10 +155,10 @@ end
 -- another project's root the plain flags.
 local function spawn(dispatchers, config)
   local cmd = ours(config.root_dir) and M._cmd or base_clangd_cmd()
-  -- Match Neovim's argv launcher. In 0.13 the project root became the
-  -- default working directory. An explicit cmd_cwd wins on both versions.
+  -- Neovim backported 0.13's project-root default to 0.12.7. Earlier
+  -- 0.12 releases inherit the editor's cwd unless cmd_cwd is explicit.
   local cwd = config.cmd_cwd
-  if not cwd and vim.fn.has("nvim-0.13") == 1 then cwd = config.root_dir end
+  if not cwd and vim.fn.has("nvim-0.12.7") == 1 then cwd = config.root_dir end
   return vim.lsp.rpc.start(cmd, dispatchers, {
     cwd = cwd,
     env = config.cmd_env,

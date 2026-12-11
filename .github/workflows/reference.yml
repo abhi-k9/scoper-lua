@@ -21,6 +21,9 @@ jobs:
             windows_sha256: 7e6d4ac6b22a46e89b0da3ac560635ee39c00081f14093a8851154fb260b7428
           - neovim: v0.13.0
             windows_sha256: 9d740f043722c2c400d36d8ca3fd2e56b8b4438c2dc52e4070111a91194537b8
+          # 0.12.7 backported the new clangd process working directory.
+          - os: ubuntu-latest
+            neovim: v0.12.7
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -81,6 +84,10 @@ jobs:
         if: matrix.neovim == 'v0.12.0'
         working-directory: reference/scoper.nvim
         env:
+          # Keep the historical Windows fixtures on one spelling of the temp
+          # directory. System temp may mix RUNNER~1 and its expanded path.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
           XDG_DATA_HOME: ${{ runner.temp }}/scoper-reference-data
           XDG_STATE_HOME: ${{ runner.temp }}/scoper-reference-state
@@ -90,6 +97,9 @@ jobs:
           nvim --headless --noplugin -u NONE -l tests/run.lua
       - name: Cross-process C++ fixture
         if: matrix.neovim == 'v0.12.0'
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: python validation/baseline.py reference --units 128 --runs 3 --pairs 3
       - name: Run the extracted plugin suite
         env:
