@@ -133,6 +133,7 @@ def run(args):
         # Two real processes share only the cold object cache; state races are
         # separately exercised by the upstream state_concurrency_spec.
         directory_races = 0
+        publication_races = 0
         successful_writers = 0
         with ThreadPoolExecutor(max_workers=2) as pool:
             for pair in range(args.pairs):
@@ -144,12 +145,18 @@ def run(args):
                         digests.update(output_digests)
                         successful_writers += 1
                     except RuntimeError as error:
-                        # The pinned implementation can reject an otherwise valid cold
-                        # request when mkdir("p") races. Count only this known failure.
+                        # Characterize the pinned plugin's competing mkdir and publish
+                        # operations. Every candidate writer must finish successfully.
                         message = str(error)
-                        if "E739: Cannot create directory" not in message or "file already exists" not in message:
+                        if args.candidate:
                             raise
-                        directory_races += 1
+                        if "E739: Cannot create directory" in message and "file already exists" in message:
+                            directory_races += 1
+                        elif ("filtered database changed during publication" in message
+                              or "background preparation failed: worker output unavailable or changed" in message):
+                            publication_races += 1
+                        else:
+                            raise
                 objects = list((temp / cache).rglob("compile_commands.json"))
                 if not objects or any(json.loads(p.read_bytes()) != expected for p in objects):
                     raise ValueError("missing or incomplete concurrently published object")
@@ -171,7 +178,8 @@ def run(args):
                     retained_entries=len(expected), selected_bytes=databases[0].stat().st_size,
                     runs=args.runs, distinct_cold_output_digests=len(digests),
                     concurrent_pairs=args.pairs, successful_writers=successful_writers,
-                    cold_mkdir_failures=directory_races, concurrent_cache_readback="passed",
+                    cold_mkdir_failures=directory_races, cold_publication_failures=publication_races,
+                    concurrent_cache_readback="passed",
                     source_sha256_unchanged=True,
                     summary=summary, samples=rows)
 
@@ -190,5 +198,5 @@ if __name__ == "__main__":
         parser.error("units must be a positive multiple of eight and runs/pairs must be positive")
     report = run(args)
     print(json.dumps(report, indent=2, sort_keys=True))
-    if args.strict and (report["cold_mkdir_failures"] or report["distinct_cold_output_digests"] != 1):
+    if args.strict and (report["successful_writers"] != args.pairs * 2 or report["distinct_cold_output_digests"] != 1):
         raise SystemExit(1)
