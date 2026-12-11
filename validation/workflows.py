@@ -40,6 +40,9 @@ def exercise(executable, nvim):
 
         info = invoke("status")
         assert info["scope"] == "default"
+        assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
+        fallback = invoke("lsp", "clangd-config", "--fallback")
+        assert fallback["disposition"] == "native" and fallback["argv"] == [], fallback
         assert invoke("scope", "create", "render")["persisted"]
         added = invoke("include", "add", "src", "src")
         assert [item["changed"] for item in added["items"]] == [True, False]

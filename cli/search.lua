@@ -3,10 +3,33 @@ local Json = require("cli.json")
 local Path = require("scoper.path")
 local M = {}
 local function executable()
-  local bundled =
-    Path.absolute(Path.is_windows and "rg.exe" or "rg", require("cli.host").dirname(uv.exepath()))
+  local name = Path.is_windows and "rg.exe" or "rg"
+  local bundled = Path.absolute(name, require("cli.host").dirname(uv.exepath()))
   local found = uv.fs_stat(bundled)
-  return found and found.type == "file" and bundled or "rg"
+  if found and found.type == "file" then return bundled end
+  if not Path.is_windows then return name end
+  -- Resolve Windows PATH explicitly so CreateProcess never adds the project
+  -- directory ahead of the user's configured search locations.
+  for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
+    local candidate = Path.absolute(name, dir:gsub('^"(.*)"$', "%1"))
+    local stat = uv.fs_stat(candidate)
+    if stat and stat.type == "file" then return candidate end
+  end
+end
+
+local function spawn(options, on_exit)
+  local program = executable()
+  if not program then return nil, "ripgrep is unavailable" end
+  if Path.is_windows and (os.getenv("PATH") or "") == "" then
+    -- libuv 1.48 performs a second GetEnvironmentVariableW call even for
+    -- absolute executables. An inherited empty PATH can return zero without
+    -- an error and skip CreateProcess. An explicit child block avoids it.
+    options.env = { "PATH=" }
+    for key, value in pairs(uv.os_environ()) do
+      if key:upper() ~= "PATH" then options.env[#options.env + 1] = key .. "=" .. value end
+    end
+  end
+  return uv.spawn(program, options, on_exit)
 end
 
 local function binary(value)
@@ -30,16 +53,15 @@ function M.path(value)
   return value
 end
 function M.available()
-  local handle = uv.spawn(
-    executable(),
-    { args = { "--version" }, stdio = { nil, nil, nil } },
-    function() end
-  )
+  local success = false
+  local handle = spawn({ args = { "--version" }, stdio = { nil, nil, nil } }, function(code, sig)
+    success = code == 0 and sig == 0
+  end)
   if not handle then return false end
   uv.run()
   handle:close()
   uv.run()
-  return true
+  return success
 end
 
 -- Read both streams concurrently. Stop the child on cancellation or a failed
@@ -47,8 +69,7 @@ end
 local function run(root, args, separator, row)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
   local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
-  child = uv.spawn(
-    executable(),
+  child = spawn(
     { args = args, cwd = root, stdio = { nil, stdout, stderr }, hide = true },
     function(code, sig)
       exit, signal = code, sig
@@ -115,7 +136,8 @@ local function run(root, args, separator, row)
   uv.run()
   if failure then return nil, failure, failure == "cancelled" and 130 or 5 end
   if exit ~= 0 and exit ~= 1 or signal ~= 0 then
-    return nil, diagnostic ~= "" and diagnostic or "ripgrep failed", 5
+    local status = ("ripgrep failed (exit %s, signal %s)"):format(tostring(exit), tostring(signal))
+    return nil, diagnostic ~= "" and diagnostic or status, 5
   end
   if carry ~= "" then return nil, "incomplete ripgrep record", 5 end
   return true

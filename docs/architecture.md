@@ -2,7 +2,7 @@
 
 **Status:** proposed for review. **Decision:** extract one Lua 5.1/LuaJIT-compatible core. Load it directly in Neovim for synchronous snapshots, mutations and captured matchers. Package the same source with its own runtime as the `scoper` executable. Other editors use versioned subprocess commands. Move the existing expensive database worker to that executable once parity is established.
 
-The current implementation shares the matcher and path services. Cold database jobs still run in a headless Neovim worker. The remaining changes below are design proposals.
+Scoper 0.2 shares the matcher, path handling, project state and compilation database preparation across both runtimes. Neovim can run cold jobs in the standalone companion or the headless worker. This document records the design choices and original proposals. The [CLI guide](interface.md) and [Neovim guide](neovim.md) describe shipped behavior.
 
 ## Why this boundary
 

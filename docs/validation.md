@@ -1,5 +1,23 @@
 # Reference validation and performance
 
+## Standalone release candidate
+
+The Linux run on `175b6df` used Neovim 0.12.6 and the standalone worker. Each fixture ran in 25 fresh editor processes. All 16 concurrent writers on the small fixture and all eight on the large fixture succeeded. Each fixture produced a single digest across cold runs, and the original databases retained their input hashes.
+
+| Metric (p95) | 4,096 files | 32,768 files |
+|---|---:|---:|
+| Capture a scope query | 0.24 ms | 0.25 ms |
+| Match all file paths | 5.57 ms | 49.17 ms |
+| Cold database worker, including publication | 160.11 ms | 1,047.75 ms |
+| Warm database preparation | 0.24 ms | 1.97 ms |
+| Peak parent RSS | 23.25 MiB | 84.74 MiB |
+
+The Linux host integration suites passed seven Telescope cases and 22 explorer cases. A live clangd 23.1.0 session attached, switched scope, answered hover and reattached with the full compilation database after disabling Scoper. Fresh 0.5.9 selected a saved scope and opened the chosen file. These checks exercise local workspaces. The timing fixture measures backend and worker behavior separately from terminal rendering.
+
+A separate Telescope replay on `b2e3081` alternated two grep queries 25 times on a 511-file tree with 255 excluded matches, then checked an empty-result query. Time from prompt change to the first eligible results-buffer row was 4.28 ms median and 7.28 ms p95, compared with 6.94 ms and 11.92 ms on the pinned reference. Both used the same Telescope build and ripgrep. The probe observes Neovim’s results buffer before terminal paint. [Picker samples](../validation/linux-telescope.json)
+
+[Small samples](../validation/linux-standalone-small.json) · [Large samples](../validation/linux-standalone-large.json)
+
 ## Extracted plugin review
 
 The same Linux x86-64 machine ran the shared-core branch at `1a74c8b` and the updated plugin at `3e82c35`, using Neovim 0.12.6 and ripgrep 15.2.0. Each revision ran 25 fresh editors on the 4,096-file fixture and seven on the 32,768-file fixture. Runs were sequential by revision. The fixtures include two compile commands per translation unit. Workloads with fewer duplicate paths or longer compiler arguments can produce different timings.
@@ -80,4 +98,4 @@ Run reference and candidate on the same host/filesystem with equivalent fixtures
 - Standalone `version --json` process p95 ≤10 ms on this machine is an initial product target. For real scoped file/grep first result, compare both exact-result pipelines including dispatch and decoding. Budget one CLI startup plus 1.25× the reference first-candidate tail, initially about 15–16 ms on the small tree. Measure on native Windows/macOS and local/network disks before imposing machine-independent thresholds.
 - Replay real interactive picker queries while typing and switching scope with the same backend on both integrations. Record p50/p95 to first visible *eligible* result, dropped frames and canceled jobs. Proposed gate is ≤1.25× paired original p95, bounded concurrent jobs and zero obsolete results applied. Include an empty-result search and a query whose earliest candidates are all excluded.
 
-The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The strict publication gates above remain open. [Native matrix and job logs](https://github.com/abhi-k9/scoper-lua/actions/runs/46230085803)
+The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The extracted publisher is evaluated separately with strict mode in each native CI job. [Native matrix and job logs](https://github.com/abhi-k9/scoper-lua/actions/runs/46230085803)

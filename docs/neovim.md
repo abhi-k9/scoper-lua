@@ -674,3 +674,10 @@ dead-owner recovery. The host config's `tests/scoper_telescope_spec.lua` runs
 the actual pinned Telescope and ripgrep. Standalone specs still use controlled
 picker modules and LSP clients; a full native debugger/clangd matrix is not
 covered by this suite.
+
+
+## Standalone companion and shared state
+
+For cold compilation database jobs, Neovim probes the configured executable, then uses the bundled binary or the first Scoper on PATH when no path was configured. Set `require("scoper").setup({ executable = "/absolute/path/to/scoper" })` or set `SCOPER_EXECUTABLE` to choose a binary. The Lua option takes precedence. An unavailable or incompatible companion uses the headless Neovim worker. Set `executable = false` to select that worker explicitly. Picker row matching runs inside the editor in both modes.
+
+The CLI and plugin use Neovim's legacy project data location by default. Use the same absolute `SCOPER_STATE_DIR` for both when sharing a custom store. Follow the migration guide to move a project to the portable state directory and retain rollback information. [State migration](interface.md#state-migration)

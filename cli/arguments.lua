@@ -24,7 +24,7 @@ M.usage = [[Usage: scoper [--project-root PATH] COMMAND [--json]
   scope list|show|create|select|delete|enable|disable|toggle|match|query
   include add|remove|list|clear | exclude add|remove|list
   files [--null|--jsonl] | grep [-F] -e PATTERN [--jsonl]
-  database list|current|select|clear|prepare | lsp info|clangd-config
+  database list|current|select|clear|prepare [--fallback] | lsp info|clangd-config [--fallback]
   config show|export | cache info | state migrate --from DIR [--to DIR] [--dry-run|--rollback]
   completion bash|zsh|fish|powershell | version [--json] | api --protocol 1
 ]]
