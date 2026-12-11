@@ -33,7 +33,7 @@ local function spawn(options, on_exit)
   return uv.spawn(program, options, on_exit)
 end
 
-local function binary(value)
+function M.binary(value)
   if Json.valid_utf8(value) then return value end
   return { bytes = require("openssl").base64(value, true):gsub("%s", "") }
 end
@@ -67,7 +67,7 @@ end
 
 -- Read both streams concurrently. Stop the child on cancellation or a failed
 -- consumer write, then drain and reap it before returning the final status.
-local function run(root, args, separator, row)
+local function run(root, args, separator, row, flush)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
   local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
   child = spawn(
@@ -101,25 +101,25 @@ local function run(root, args, separator, row)
       watch:close()
     end
   end
-  stdout:read_start(function(err, data)
-    if err then stop(err) end
-    if not data then
-      stdout:close()
-      return
-    end
-    if failure then return end
+  local function read_chunk(data)
     local bytes, start = carry .. data, 1
     while true do
       local finish = bytes:find(separator, start, true)
       if not finish then break end
-      local ok, why = pcall(row, bytes:sub(start, finish - 1))
-      if not ok then
-        stop(why)
-        return
-      end
+      row(bytes:sub(start, finish - 1))
       start = finish + 1
     end
     carry = bytes:sub(start)
+    if flush and start > 1 then flush() end
+  end
+  stdout:read_start(function(err, data)
+    if err then stop(err) end
+    if not data then
+      stdout:close()
+    elseif not failure then
+      local ok, why = pcall(read_chunk, data)
+      if not ok then stop(why) end
+    end
   end)
   stderr:read_start(function(err, data)
     if err then stop(err) end
@@ -143,10 +143,11 @@ local function run(root, args, separator, row)
   if carry ~= "" then return nil, "incomplete ripgrep record", 5 end
   return true
 end
-function M.run(project, op, input, emit)
+function M.run(project, op, input, emit, flush, encoded_match)
   local fail = require("cli.project").fail
   local grep = op == "grep"
-  local args = { "--no-config", "--color", "never", "--threads", "1" }
+  local rg_json = grep and require("cli.rg_json")
+  local args = { "--no-config", "--color", "never" }
   if grep then
     args[#args + 1] = "--json"
     args[#args + 1] = "--smart-case"
@@ -180,7 +181,7 @@ function M.run(project, op, input, emit)
     args[#args + 1] = operand
     local accept = false
     local function eligible(path)
-      local key = Path.key(path)
+      local key = seen and Path.key(path)
       if seen and seen[key] then return false end
       if not query.matches(path) then return false end
       if seen then seen[key] = true end
@@ -188,8 +189,30 @@ function M.run(project, op, input, emit)
     end
     local ok, err, status = run(project.root, args, grep and "\n" or "\0", function(line)
       if not grep then
-        if eligible(line) then record({ type = "file", path = binary(line) }) end
+        if eligible(line) then record(line) end
         return
+      end
+      -- rg also emits per-file statistics, including for rejected files.
+      -- Its compact event tag lets us skip payloads that cannot produce a row.
+      local tag = line:match('^{"type":"(%w+)"')
+      if tag and tag ~= "begin" and (tag ~= "match" or not accept) then return end
+      if tag == "begin" then
+        local path = rg_json.begin(line)
+        if path then
+          accept = eligible(path)
+          return
+        end
+      elseif tag == "match" then
+        local row = rg_json.match(line, encoded_match)
+        if row then
+          count = count + 1
+          if encoded_match then
+            encoded_match(row)
+          else
+            emit(row)
+          end
+          return
+        end
       end
       local event = Json.decode(line)
       local data = event.data
@@ -205,7 +228,7 @@ function M.run(project, op, input, emit)
           spans = data.submatches,
         })
       end
-    end)
+    end, flush)
     args[#args] = nil
     if not ok then
       fail(

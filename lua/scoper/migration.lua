@@ -3,6 +3,7 @@
 local Host = require("scoper.host")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
+local StateJson = require("scoper.state_json")
 local Scope = require("scoper.scope")
 local M = {}
 
@@ -37,8 +38,11 @@ local function validate(bytes)
     type(bytes) == "string" and not bytes:find("\0", 1, true),
     "missing or invalid source state"
   )
-  local doc = Host.json.decode((bytes:gsub("^\239\187\191", "")))
-  assert(type(doc) == "table" and not Host.is_list(doc), "invalid state object")
+  local doc = StateJson.decode((bytes:gsub("^\239\187\191", "")))
+  assert(
+    type(doc) == "table" and not StateJson.is_number(doc) and not Host.is_list(doc),
+    "invalid state object"
+  )
   assert(doc.schema_version == nil or doc.schema_version == 1, "unsupported state schema")
   assert(type(doc.scopes) == "table" and next(doc.scopes), "invalid scopes")
   assert(type(doc.active) == "string" and doc.scopes[doc.active], "invalid active scope")
@@ -131,9 +135,9 @@ function M.run(root, from, dest, dry_run, rollback)
       end
     end
     local doc = validate(old)
-    local converted = Host.json.encode(doc) .. "\n"
+    local converted = StateJson.encode(doc) .. "\n"
     local existing = regular(target.path())
-    local same = existing and Host.equal(validate(existing), doc)
+    local same = existing and StateJson.encode(validate(existing)) .. "\n" == converted
     local report = {
       source = source,
       target = target.path(),
@@ -172,7 +176,10 @@ function M.run(root, from, dest, dry_run, rollback)
     if not dry_run then
       if not existing then assert(Util.atomic_write(target.path(), { converted:sub(1, -2) })) end
       local verified = assert(regular(target.path()))
-      assert(Host.equal(validate(verified), doc), "migration verification failed")
+      assert(
+        StateJson.encode(validate(verified)) .. "\n" == converted,
+        "migration verification failed"
+      )
       assert(Util.atomic_write(marker(origin), {
         Host.json.encode({
           version = 1,

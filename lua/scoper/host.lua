@@ -1,5 +1,6 @@
 -- Neovim services for the shared storage and compilation database modules.
 local M = {
+  null = vim.NIL,
   lpeg = vim.lpeg,
   uv = vim.uv,
   copy = vim.deepcopy,

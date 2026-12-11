@@ -39,3 +39,6 @@ files["tests/"] = {
     "122",  -- setting a field of `vim`: specs stub vim.* functions
   },
 }
+
+-- Keep the imported Lunajson parser in its upstream style.
+exclude_files = { "lua/scoper/vendor/decoder.lua" }

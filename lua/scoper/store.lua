@@ -4,6 +4,7 @@ local Host = require("scoper.host")
 local Path = require("scoper.path")
 local Scope = require("scoper.scope")
 local Util = require("scoper.util")
+local StateJson = require("scoper.state_json")
 local M = {}
 M.SCHEMA_VERSION = 1
 
@@ -123,9 +124,9 @@ function M.new(root, fresh_state, data_dir, unavailable)
 
     local ok, parsed
     if not contents:find("\0", 1, true) then
-      ok, parsed = pcall(Host.json.decode, (contents:gsub("^\239\187\191", "")))
+      ok, parsed = pcall(StateJson.decode, (contents:gsub("^\239\187\191", "")))
     end
-    if not ok or type(parsed) ~= "table" or Host.is_list(parsed) then
+    if not ok or type(parsed) ~= "table" or Host.is_list(parsed) or StateJson.is_number(parsed) then
       -- Preserve the bytes that failed to parse even if another editor
       -- publishes a replacement between the read and this backup.
       local backup = back_up(path, contents)
@@ -170,9 +171,11 @@ function M.new(root, fresh_state, data_dir, unavailable)
     --     type is replaced, non-table scope entries and scopes with a name
     --     :ScoperNew wouldn't accept are dropped, and so are list items
     --     that aren't strings.
-    if type(parsed.scopes) ~= "table" then parsed.scopes = {} end
+    if type(parsed.scopes) ~= "table" or StateJson.is_number(parsed.scopes) then
+      parsed.scopes = {}
+    end
     for name, sc in pairs(parsed.scopes) do
-      if type(sc) ~= "table" or not Scope.valid_name(name) then
+      if type(sc) ~= "table" or StateJson.is_number(sc) or not Scope.valid_name(name) then
         parsed.scopes[name] = nil
       else
         sc.include = type(sc.include) == "table" and strings(sc.include) or {}
@@ -218,7 +221,7 @@ function M.new(root, fresh_state, data_dir, unavailable)
         -- publications always carry the current schema without mutating them.
         local publication = Host.copy(state)
         publication.schema_version = M.SCHEMA_VERSION
-        local encoded = Host.json.encode(publication)
+        local encoded = StateJson.encode(publication)
         local written, write_err = Util.atomic_write(state_path, { encoded })
         if written then file_version = state_path .. "\0" .. Host.sha256(encoded .. "\n") end
         return written, write_err

@@ -168,22 +168,50 @@ local function execute(op, root, input, options)
         version = Host.sha256(project.store.version() .. "\0" .. project.store.activation),
       }) .. "\n")
     end
-    local count = require("cli.search").run(project, op, input, function(row)
+    local search = require("cli.search")
+    local chunks = {}
+    local function flush()
+      if #chunks == 0 then return end
+      assert(io.stdout:write(table.concat(chunks)))
+      chunks = {}
+      assert(io.stdout:flush())
+    end
+    local function encoded_row(encoded)
+      if format == "json" then
+        records[#records + 1] = Json.raw(encoded)
+      else
+        chunks[#chunks + 1] = encoded .. "\n"
+      end
+    end
+    local function emit(row)
+      if op == "files" then
+        if format ~= "json" and format ~= "jsonl" then
+          chunks[#chunks + 1] = row .. (format == "null" and "\0" or "\n")
+          return
+        end
+        row = { type = "file", path = search.binary(row) }
+      end
       if format == "json" then
         records[#records + 1] = row
       elseif format == "jsonl" then
-        write(Json.encode(row) .. "\n")
+        encoded_row(Json.encode(row))
       else
-        local path = require("cli.search").path(row.path)
-        if op == "files" then
-          write(path .. (format == "null" and "\0" or "\n"))
-        else
-          write(
-            ("%s:%d:%d:%s"):format(path, row.line, row.column, require("cli.search").path(row.text))
-          )
-        end
+        chunks[#chunks + 1] = ("%s:%d:%d:%s"):format(
+          search.path(row.path),
+          row.line,
+          row.column,
+          search.path(row.text)
+        )
       end
-    end)
+    end
+    local count = search.run(
+      project,
+      op,
+      input,
+      emit,
+      format ~= "json" and flush,
+      (format == "json" or format == "jsonl") and encoded_row
+    )
     if format == "jsonl" then write(Json.encode({ type = "summary", count = count }) .. "\n") end
     local exit = op == "grep" and count == 0 and 1 or 0
     if format == "json" then return { records = records, count = count }, exit end
