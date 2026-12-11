@@ -167,6 +167,7 @@ end
 -- Retain enough native path identity to diagnose platform-only scope failures.
 local function scope_details()
   local files, matcher = {}, State.matcher()
+  local root, query = State.root(), State.query()
   local buffers = vim.api.nvim_list_bufs()
   for i = math.max(1, #buffers - 7), #buffers do
     local name = vim.api.nvim_buf_get_name(buffers[i])
@@ -175,8 +176,11 @@ local function scope_details()
     end
   end
   return vim.json.encode({
-    root = State.root(),
-    real_root = vim.uv.fs_realpath(State.root()),
+    root = root,
+    real_root = vim.uv.fs_realpath(root),
+    roots = query.roots,
+    missing = query.missing,
+    entries = vim.fn.readdir(root),
     scope = State.active_scope(),
     files = files,
   })

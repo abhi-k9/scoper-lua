@@ -253,6 +253,9 @@ function M.complete_path(lead, kind, escape)
         .. (base:sub(-1) == "/" and "" or "/")
         .. lead:sub(drive and 3 or 2)
     elseif not Path.is_absolute(expanded) then
+      -- Use the long prefix for native completion and for stripping it from
+      -- the result. Windows can return a different spelling for an 8.3 alias.
+      root = Path.expand_short(root)
       prefix = root:sub(-1) == "/" and root or root .. "/"
       lead = vim.fn.fnameescape(prefix) .. lead
     end

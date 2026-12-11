@@ -29,7 +29,7 @@ scopes and build selection remain independent.
 
 ## Install (lazy.nvim)
 
-Requires Neovim 0.12 or later.
+Scoper supports Neovim 0.12.x and 0.13.x. The minimum version is 0.12.0.
 
 Local plugin:
 

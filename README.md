@@ -4,6 +4,8 @@ Scoper limits file searches, grep results and clangd compilation databases to na
 
 ## Install
 
+The Neovim plugin requires Neovim 0.12 or newer. The supported release series are 0.12 and 0.13. The standalone CLI runs on its bundled Lua runtime.
+
 Download and unpack the archive for your platform from [GitHub Releases](https://github.com/abhi-k9/scoper-lua/releases). Add its `bin` directory to PATH. Each archive includes Scoper, ripgrep, the Neovim plugin, the Fresh picker, the pinned Luvi runtime and its notices. The Linux x86-64 archive requires glibc and also runs in glibc-based WSL distributions. macOS has separate arm64 and x86-64 archives. Windows uses the x64 ZIP.
 
 Verify the downloaded checksum manifest with the GitHub CLI. Compare your archive with its entry in that manifest. For example, on Linux run these commands in the download directory.
@@ -35,7 +37,7 @@ Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` director
 
 ## Build and test
 
-Run these commands from the root of a `scoper-lua` checkout. For a first editor test, put Neovim 0.12.6 and Git on PATH. The runner fetches its pinned copy of Plenary on first use and loads the plugin from the checkout.
+Run these commands from the root of a `scoper-lua` checkout with Git and a supported Neovim on PATH. CI runs the editor suite on 0.12.0 and 0.13.0 across native targets, and on 0.12.7 on Linux. The runner fetches its pinned copy of Plenary on first use and loads the plugin from the checkout.
 
 ```sh
 nvim --headless --noplugin -u NONE -l tests/run.lua tests/path_spec.lua

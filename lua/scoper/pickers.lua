@@ -380,6 +380,7 @@ end
 function M._find_path(dirs)
   local parts = {}
   for _, d in ipairs(dirs) do
+    if Path.is_windows then d = Path.expand_short(Path.normalize(d)) end
     parts[#parts + 1] = (d:gsub("[ ,]", "\\%0")) .. "/**"
   end
   return table.concat(parts, ",")
@@ -552,7 +553,9 @@ local function literal_glob_path(path)
   if not Path.is_windows then return vim.fn.fnameescape(path) end
   -- In a Windows glob a backslash may be a directory separator. Character
   -- classes quote literal metacharacters without changing the path components.
-  return (path:gsub("\\", "/"):gsub("[$%[%]*?{}`]", "[%0]"))
+  path = path:gsub("\\", "/")
+  if Path.is_absolute(path) then path = Path.expand_short(path) end
+  return (path:gsub("[$%[%]*?{}`]", "[%0]"))
 end
 
 -- findfile() expands environment variables in its directory list, even when
@@ -710,11 +713,12 @@ function M.grep(initial_query)
     if pattern == "" then return end
   end
   local files = {}
-  for _, d in ipairs(ctx.dirs or {}) do
+  -- Expand DOS short names before the native wildcard parser sees them.
+  for _, d in ipairs(ctx.dirs or { ctx.cwd }) do
+    d = Path.expand_short(d)
     local stat = vim.uv.fs_stat(d)
     table.insert(files, vim.fn.fnameescape(d) .. (stat and stat.type == "file" and "" or "/**/*"))
   end
-  if not ctx.dirs then files = { vim.fn.fnameescape(ctx.cwd) .. "/**/*" } end
   -- nvim_cmd with bar = false: a "|" or '"' in the pattern is part of it,
   -- not a command separator or comment. vimgrep THROWS E480 when nothing
   -- matches; report that as a message instead of an error trace.

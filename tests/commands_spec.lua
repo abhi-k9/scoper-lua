@@ -89,18 +89,25 @@ describe("scoper commands", function()
   end)
 
   it("retains literal path completion including escaped spaces", function()
-    local separator = vim.fn.has("win32") == 1 and not vim.o.shellslash and "\\" or "/"
+    -- Neovim chooses the native completion separator on Windows. Verify the
+    -- candidate itself and keep checking Scoper's escaping of embedded spaces.
+    local native = vim.fn.getcompletion("sr", "file", true)
+    local separator = assert(native[1]:match("^src([/\\])$"))
     assert.same({ "src" .. separator }, vim.fn.getcompletion("ScoperAdd sr", "cmdline"))
     assert.same({ "my\\ dir" .. separator }, vim.fn.getcompletion("ScoperAdd my", "cmdline"))
     assert.same({ "my\\ dir" .. separator }, vim.fn.getcompletion([[ScoperAdd my\ d]], "cmdline"))
   end)
 
   it("completes project files and prompt directories after a window-local cd", function()
+    local function relative_paths(lead, kind)
+      return vim.tbl_map(function(path)
+        return Path.is_windows and path:gsub("\\", "/") or path
+      end, vim.fn.getcompletion(lead, kind))
+    end
     vim.cmd.lcd(vim.fn.fnameescape(root .. "/src"))
-    local separator = Path.is_windows and not vim.o.shellslash and "\\" or "/"
-    assert.same({ "src" .. separator }, vim.fn.getcompletion("ScoperAdd sr", "cmdline"))
+    assert.same({ "src/" }, relative_paths("ScoperAdd sr", "cmdline"))
     local completion = "customlist,v:lua.require'scoper.ui'.complete_dirs"
-    assert.same({ "src" .. separator }, vim.fn.getcompletion("sr", completion))
+    assert.same({ "src/" }, relative_paths("sr", completion))
     assert.same({}, vim.fn.getcompletion("**", completion))
   end)
 
