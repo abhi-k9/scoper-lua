@@ -33,7 +33,8 @@ local function cache_dir(state, cache, fingerprint)
   then
     scope = "scope-" .. Host.sha256(name):sub(1, 32)
   end
-  return Path.normalize(cache .. "/" .. hash .. "/" .. scope .. "/" .. fingerprint:sub(1, 32))
+  local project = Path.normalize(cache .. "/" .. hash)
+  return project .. "/" .. scope .. "/" .. fingerprint:sub(1, 32), project
 end
 
 function M.read_json(path)
@@ -91,8 +92,8 @@ function M.plan(state, cache, mode, selection, context_key, opts)
   -- -------------------------------------------------------------------
   local brackets = Path.capture_brackets(scope.include)
   local fingerprint = Host.sha256(Host.json.encode({
-    -- Version 9 retains exact numeric lexemes from compilation records.
-    9,
+    -- Version 10 validates both command forms and rejects NUL in paths.
+    10,
     Path.key(state.root()),
     cc,
     mode,
@@ -102,7 +103,7 @@ function M.plan(state, cache, mode, selection, context_key, opts)
     -- Renamed sources can require either operation in the same integration mode.
     renamed and (copy and "copy" or "filter") or nil,
   }, { sort_keys = true }))
-  local out_dir = cache_dir(state, cache, fingerprint)
+  local out_dir, project_cache = cache_dir(state, cache, fingerprint)
   local meta_path = out_dir .. "/.scoper-meta.json"
   local source = Cdb.stamp(cc)
   local meta = M.read_json(meta_path)
@@ -168,6 +169,8 @@ function M.plan(state, cache, mode, selection, context_key, opts)
       root = state.root(),
       scope = { include = scope.include, exclude = scope.exclude },
       out_dir = out_dir,
+      -- Different scopes share only validated source locations, never outputs.
+      index_path = project_cache .. "/.rows-" .. Host.sha256(cc):sub(1, 32),
       -- The inputs that produced the output (see the cache block above).
       meta = {
         src = cc,

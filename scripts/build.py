@@ -7,7 +7,7 @@ import zipfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "lock", "vendor/decoder", "json_codec", "json_tokens", "state_json")
+SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "row_index", "lock", "vendor/decoder", "json_codec", "json_tokens", "state_json")
 
 
 def build(runtime, output):

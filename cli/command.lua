@@ -39,9 +39,10 @@ local function validate_snapshot(snapshot)
   end
 end
 
-local function match(op, root, input, definition, enabled)
+local function match(op, root, input, definition, enabled, format)
   if op == "scope.explain" then
     local result = Scope.explain(definition, root, input.path, enabled)
+    if format ~= "json" then return Scope.describe(result) end
     local binary = require("cli.search").binary
     result.path = binary(result.path)
     if result.relative then result.relative = binary(result.relative) end
@@ -122,7 +123,9 @@ end
 local function capabilities()
   local ops = Host.keys(Arguments.operations)
   table.sort(ops)
+  -- Accept legacy jobs without index_path as well as the new validation policy.
   ops[#ops + 1] = "cdb.worker.v1"
+  ops[#ops + 1] = "cdb.worker.v2"
   return { version = "0.2.1", protocols = { 1 }, capabilities = ops }
 end
 local function write(bytes)
@@ -161,12 +164,12 @@ local function execute(op, root, input, options)
   end
   if input.snapshot then
     validate_snapshot(input.snapshot)
-    return match(op, root, input, input.snapshot.definition, input.snapshot.enabled)
+    return match(op, root, input, input.snapshot.definition, input.snapshot.enabled, options.format)
   end
   local project = Project.open(root, options.state_dir)
   if op == "scope.match" or op == "scope.query" or op == "scope.explain" then
     local state = project.session
-    return match(op, root, input, state.active_scope(), state.is_enabled())
+    return match(op, root, input, state.active_scope(), state.is_enabled(), options.format)
   end
   if op == "files" or op == "grep" then
     local format, records = options.format, {}

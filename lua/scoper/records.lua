@@ -105,14 +105,30 @@ local function invalid_entry(e, i)
   if type(e.file) ~= "string" or type(e.directory) ~= "string" then
     return ("entry %d has no file or directory"):format(i)
   end
-  if type(e.command) ~= "string" and not string_list(e.arguments) then
+  local command, arguments = type(e.command) == "string", string_list(e.arguments)
+  if not command and not arguments then
     return ("entry %d has neither a command nor a list of arguments"):format(i)
   end
+  -- clangd can prefer argv even when a command string is present. Validate
+  -- every supplied form before allowing any scope to reuse this generation.
+  if e.arguments ~= nil and not arguments then
+    return ("invalid arguments in entry %d"):format(i)
+  end
+  if e.command ~= nil and not command then return ("invalid command in entry %d"):format(i) end
 end
 
 local M = {}
 local CHUNK = 256 * 1024
-function M.encode_file(path, classify, require_native)
+-- Indexed ranges have already passed schema validation. Canonicalize with the
+-- same grammar as a full scan so the object digest is independent of cache use.
+function M.canonical_row(data, pos, length)
+  local fields, limit = flat:match(data, pos)
+  local entry = fields and limit == pos + length and standard_entry(fields)
+  if entry then return standard_json(entry) end
+  return assert(canonical:match(data:sub(pos, pos + length - 1)), "invalid indexed record")
+end
+
+function M.encode_file(path, classify, require_native, remember)
   local fd, err = Host.uv.fs_open(path, "r", 0)
   if not fd then return nil, err end
   local function read()
@@ -134,7 +150,7 @@ function M.encode_file(path, classify, require_native)
     if data:sub(1, 3) == "\239\187\191" then pos = 4 end
     assert(nonspace() == "[", "the top level is not a list")
     pos = pos + 1
-    local output, total = {}, 0
+    local output, total, last_directory = {}, 0, nil
     if nonspace() ~= "]" then
       while true do
         local fields, limit = flat:match(data, pos)
@@ -161,7 +177,12 @@ function M.encode_file(path, classify, require_native)
           local bad = invalid_entry(entry, total)
           if bad then error(bad, 0) end
         end
-        if require_native then
+        assert(
+          not entry.file:find("\0", 1, true) and not entry.directory:find("\0", 1, true),
+          "NUL in compilation path"
+        )
+        if require_native and entry.directory ~= last_directory then
+          last_directory = entry.directory
           local dir = Path.normalize(entry.directory)
           assert(
             Path.is_absolute(dir) and (Path.is_windows or not dir:match("^[/\\][/\\]")),
@@ -170,6 +191,9 @@ function M.encode_file(path, classify, require_native)
         end
         -- Validate before filtering. A malformed row outside the active scope
         -- must still fail preparation and leave the last published output usable.
+        -- offset is the first unread byte. more() retains the unfinished
+        -- record, so this also works for a row spanning several chunks.
+        if remember then remember(entry, offset - #data + pos - 1, limit - pos) end
         if not classify or classify(entry) then
           output[#output + 1] = standard and standard_json(standard)
             or assert(canonical:match(raw), "invalid JSON record")

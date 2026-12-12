@@ -110,6 +110,7 @@ local function database(project, op, fallback)
     mode = mode,
     directory = dir,
     source = selected.path,
+    row_index = result.row_index,
     kept = result.kept,
     total = result.total,
     freshness = "ready",

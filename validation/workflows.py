@@ -48,6 +48,8 @@ def exercise(executable, nvim):
         assert diagnose()["status"] == "empty"
         assert not legacy.exists() and not target.exists()
         assert invoke("scope", "explain", "file.cpp")["reason"] == "disabled"
+        caps = invoke("version")["capabilities"]
+        assert {"scope.explain", "cdb.worker.v1", "cdb.worker.v2"} <= set(caps)
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
@@ -71,6 +73,7 @@ def exercise(executable, nvim):
         assert invoke("scope", "toggle", "--if-version", info["version"], expected=3)["code"] == "state_conflict"
         assert invoke("scope", "toggle", expected=2)["code"] == "invalid_input"
         assert invoke("scope", "match", "src/one.cpp", "outside.cpp")["matches"] == [True, False]
+        assert b"include src" in invoke("scope", "explain", "src/one.cpp", machine=False)
         why = invoke("scope", "explain", "src/one.cpp")
         assert why["matched"] and why["include"] == "src" and why["reason"] == "included"
         assert invoke("scope", "explain", "other.cpp")["reason"] == "no_include"
@@ -275,6 +278,13 @@ assert(s.last_result().persisted)
                     "arguments": ["cc", 'a"b', "x" * 270000], "command": "cc\t@flags"}
         selected.write_text(json.dumps([standard], ensure_ascii=False), encoding="utf-8")
         output = Path(invoke("database", "prepare")["directory"]) / "compile_commands.json"
+        # A new scope definition over the same source should reuse only
+        # validated offsets. Its canonical output must match the full scan.
+        invoke("exclude", "add", "unrelated")
+        indexed = invoke("database", "prepare")
+        assert indexed["row_index"] == "reused", indexed
+        reused = Path(indexed["directory"]) / "compile_commands.json"
+        assert reused.read_bytes() == output.read_bytes()
         canonical = json.dumps([standard], ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         assert output.read_bytes() == canonical.encode() + b"\n"
         escaped = json.dumps([standard], ensure_ascii=True)
@@ -283,7 +293,7 @@ assert(s.last_result().persisted)
         assert json.loads(output.read_bytes()) == [standard]
         # Even an excluded malformed row must fail validation.
         invalid = dict(standard, file="outside.cpp", arguments=[12])
-        del invalid["command"]
+        # Both command representations must be valid when both are present.
         selected.write_text(json.dumps([standard, invalid]), encoding="utf-8")
         invoke("database", "prepare", expected=4)
         invoke("include", "clear")

@@ -195,6 +195,23 @@ function M.explain(scope, root, path, enabled)
   return result
 end
 
+function M.describe(decision)
+  local reasons = {
+    disabled = "scope disabled",
+    default = "no include restriction",
+    no_include = "no matching include",
+  }
+  local detail = decision.include and ("include " .. decision.include)
+    or reasons[decision.reason]
+    or "no include restriction"
+  if decision.exclude then detail = detail .. ", exclude " .. decision.exclude end
+  return ("%s %s (%s)"):format(
+    decision.matched and "In scope" or "Out of scope",
+    decision.path,
+    detail
+  )
+end
+
 -- Prove a directory cannot contain an admitted file without scanning it.
 -- Literal includes may overlap in either direction (ancestor or descendant).
 -- For globs, only their complete literal ancestor constrains the search region;
