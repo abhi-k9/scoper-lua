@@ -152,10 +152,7 @@ local function new(options)
     return state
   end
 
-  function M.load(opts)
-    opts = opts or {}
-    local next_root = opts.root and Path.absolute(opts.root, Path.cwd()) or M.resolve_root()
-    local next_store = Store.open(next_root, fresh_state, options)
+  local function load_store(next_root, next_store, quiet)
     local same_store = store and store.path() == next_store.path()
     root, store = next_root, next_store
     local loaded = read_state()
@@ -175,9 +172,15 @@ local function new(options)
       reason = loaded and "loaded" or store.reason(),
       error = store.error(),
     }
-    if not opts.quiet then return fire_change("load", { "project", "scope", "database" }) end
+    if not quiet then return fire_change("load", { "project", "scope", "database" }) end
     revision = revision + 1
     return M.last_result()
+  end
+
+  function M.load(opts)
+    opts = opts or {}
+    local next_root = opts.root and Path.absolute(opts.root, Path.cwd()) or M.resolve_root()
+    return load_store(next_root, Store.open(next_root, fresh_state, options), opts.quiet)
   end
 
   function M.reload(opts)
@@ -193,14 +196,14 @@ local function new(options)
   end
 
   function M.initialize(next_root)
-    next_root = next_root or M.resolve_root()
+    next_root = next_root and Path.absolute(next_root, Path.cwd()) or M.resolve_root()
     local next_store = Store.open(next_root, fresh_state, options)
     if store and store.path() == next_store.path() then return M.last_result() end
     if store and dirty then
       unsaved[store.path()] = { state = M.state, store = store, result = result }
     end
     local previous = unsaved[next_store.path()]
-    if not previous then return M.load({ root = next_root }) end
+    if not previous then return load_store(next_root, next_store) end
     unsaved[next_store.path()] = nil
     root, store = next_root, previous.store
     M.state, result, dirty = previous.state, previous.result, true

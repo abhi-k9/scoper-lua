@@ -24,7 +24,9 @@ local function back_up(path, contents)
   end
 end
 
-function M.new(root, fresh_state, data_dir, unavailable)
+function M.new(root, fresh_state, data_dir, options)
+  local unavailable = options and options.unavailable
+  local validate_active = options and options.validate_active
   data_dir = data_dir or Host.state_dir()
   local messages = {}
   local function notify(message, level)
@@ -73,7 +75,13 @@ function M.new(root, fresh_state, data_dir, unavailable)
   local function read_source()
     if unavailable then return { path = state_path, error = unavailable } end
     local path = state_path
-    local st, err, code = Host.uv.fs_stat(path)
+    -- A migration activates one specific regular file. Fail closed if it
+    -- disappears or changes type, including during a live editor refresh.
+    local stat = validate_active and Host.uv.fs_lstat or Host.uv.fs_stat
+    local st, err, code = stat(path)
+    if validate_active and not st then
+      return { path = path, error = err or "activated state is missing" }
+    end
     if not st and state_path ~= legacy_path and (code == "ENOENT" or code == "ENOTDIR") then
       path = legacy_path
       st, err, code = Host.uv.fs_stat(path)
@@ -108,6 +116,13 @@ function M.new(root, fresh_state, data_dir, unavailable)
     source = source or read_source()
     local path, contents = source.path, source.contents
     file_version = source.version
+    -- Validate the same bytes used for the version and subsequent edits.
+    -- A second read here could observe a different generation.
+    if validate_active and not source.error then
+      local ok, value = pcall(validate_active, contents)
+      if ok then return value end
+      source.error = tostring(value)
+    end
     if source.error then
       read_error = source.error
       read_reason = "io_error"
@@ -222,6 +237,7 @@ function M.new(root, fresh_state, data_dir, unavailable)
         local publication = Host.copy(state)
         publication.schema_version = M.SCHEMA_VERSION
         local encoded = StateJson.encode(publication)
+        if not Host.json.valid_utf8(encoded) then return false, "state requires UTF-8" end
         local written, write_err = Util.atomic_write(state_path, { encoded })
         if written then file_version = state_path .. "\0" .. Host.sha256(encoded .. "\n") end
         return written, write_err

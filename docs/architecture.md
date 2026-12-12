@@ -35,7 +35,7 @@ a runtime bundled for each supported platform.
 | Run a CLI command | [`cli/main.lua`](../cli/main.lua) loads packaged modules. [`command.lua`](../cli/command.lua) handles command dispatch and protocol output. [`project.lua`](../cli/project.lua) opens a session for the requested root. |
 | Access host services | The editor supplies [`host.lua`](../lua/scoper/host.lua) and [`platform.lua`](../lua/scoper/platform.lua). The executable substitutes [`cli/host.lua`](../cli/host.lua) and [`cli/platform.lua`](../cli/platform.lua) under the same module names. |
 | Change membership rules | [`scope.lua`](../lua/scoper/scope.lua) compiles a predicate for one definition and root. [`path.lua`](../lua/scoper/path.lua) resolves paths and handles platform comparisons. |
-| Change search behavior | Editor [pickers](../lua/scoper/pickers.lua) and [CLI search](../cli/search.lua) apply the captured predicate to candidate paths. The CLI uses NUL-delimited ripgrep file output and JSON grep events. |
+| Change search behavior | Editor [pickers](../lua/scoper/pickers.lua) and [CLI search](../cli/search.lua) apply the captured predicate to candidate paths. The CLI reads NUL-delimited paths and JSON grep events from ripgrep. It scans each chunk once and joins split records when their delimiter arrives. |
 
 When adding a shared file, register it in `SHARED` in [`scripts/build.py`](../scripts/build.py)
 and rebuild the binary. Neovim sees source edits immediately in a fresh
@@ -92,6 +92,10 @@ uses the same codec to compare documents and detect divergent targets.
 For a storage move, follow the [migration and rollback procedure](interface.md#state-migration).
 A marker in the original directory points to the active store. Keep that
 directory and continue using the original setting after migration.
+An activated store validates the same bytes it hashes for conflict detection,
+including on editor refresh. Writers lock the original store before the
+target and recheck both markers before publishing. A second active marker
+at the target blocks access through the original store.
 Rebuildable caches have separate locations in the editor and CLI.
 
 ## Database publication

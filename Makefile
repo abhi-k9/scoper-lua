@@ -2,7 +2,7 @@
 #
 # Targets:
 #   make test    — run plenary specs headlessly (clones plenary if absent)
-#   make lint    — luacheck lua/, plugin/ and tests/
+#   make lint    — luacheck lua/, plugin/, cli/ and tests/
 #   make check   — lint + fmt-check
 #   make fmt-check — check formatting with stylua
 #   make format  — stylua reformat in-place
@@ -23,13 +23,13 @@ test:
 	$(NVIM) --headless --noplugin -u NONE -l tests/run.lua
 
 lint:
-	$(LUACHECK) lua/ plugin/ tests/
+	$(LUACHECK) lua/ plugin/ cli/ tests/
 
 format:
-	$(STYLUA) lua/ plugin/ tests/
+	$(STYLUA) lua/ plugin/ cli/ tests/
 
 fmt-check:
-	$(STYLUA) --check lua/ plugin/ tests/
+	$(STYLUA) --check lua/ plugin/ cli/ tests/
 
 check: lint fmt-check
 

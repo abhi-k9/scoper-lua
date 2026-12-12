@@ -2,7 +2,7 @@
 -- stages its own clone so concurrent test runs see only complete installs.
 return function()
   if pcall(require, "plenary.busted") then return end
-  local revision = "005c252eb13d23161bab41266b756664e7819fc7"
+  local revision = "8404d4fbc389a6d70f809dc5998b794b0bc227ab"
   local install = vim.fn.stdpath("cache") .. "/test-deps/plenary.nvim-" .. revision
   local function ready(path)
     return vim.fn.filereadable(path .. "/lua/plenary/busted.lua") == 1

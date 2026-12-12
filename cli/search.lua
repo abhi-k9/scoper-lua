@@ -69,7 +69,8 @@ end
 -- consumer write, then drain and reap it before returning the final status.
 local function run(root, args, separator, row, flush)
   local stdout, stderr = uv.new_pipe(false), uv.new_pipe(false)
-  local child, exit, signal, failure, carry, diagnostic = nil, nil, nil, nil, "", ""
+  local child, exit, signal, failure
+  local fragments, diagnostic = {}, ""
   local spawn_error, spawn_code
   child, spawn_error, spawn_code = spawn(
     { args = args, cwd = root, stdio = { nil, stdout, stderr }, hide = true },
@@ -105,14 +106,21 @@ local function run(root, args, separator, row, flush)
   -- A pipe read may contain many rows or end halfway through one. Flush
   -- completed rows together so the first results are visible during the search.
   local function read_chunk(data)
-    local bytes, start = carry .. data, 1
+    -- Only scan new bytes. A long matching line can span hundreds of reads.
+    local start = 1
     while true do
-      local finish = bytes:find(separator, start, true)
+      local finish = data:find(separator, start, true)
       if not finish then break end
-      row(bytes:sub(start, finish - 1))
+      local record = data:sub(start, finish - 1)
+      if #fragments > 0 then
+        fragments[#fragments + 1] = record
+        record = table.concat(fragments)
+        fragments = {}
+      end
+      row(record)
       start = finish + 1
     end
-    carry = bytes:sub(start)
+    if start <= #data then fragments[#fragments + 1] = data:sub(start) end
     if flush and start > 1 then flush() end
   end
   stdout:read_start(function(err, data)
@@ -143,7 +151,7 @@ local function run(root, args, separator, row, flush)
     local status = ("ripgrep failed (exit %s, signal %s)"):format(tostring(exit), tostring(signal))
     return nil, diagnostic ~= "" and diagnostic or status, 5
   end
-  if carry ~= "" then return nil, "incomplete ripgrep record", 5 end
+  if #fragments > 0 then return nil, "incomplete ripgrep record", 5 end
   return true
 end
 function M.run(project, op, input, emit, flush, encoded_match)

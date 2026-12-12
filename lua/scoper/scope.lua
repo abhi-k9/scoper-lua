@@ -56,7 +56,7 @@ local function project_include_index(dirs, project)
   end
 end
 
-function M.compile(scope, cwd, already_absolute, brackets)
+local function compile(scope, cwd, already_absolute, brackets, on_region)
   cwd = Path.normalize(cwd)
   local includes = scope.include or {}
   local aliases = {}
@@ -67,6 +67,7 @@ function M.compile(scope, cwd, already_absolute, brackets)
   local dirs, globs, excludes = {}, {}, {}
   for _, entry in ipairs(includes) do
     local region, pattern = include_region(entry, cwd, brackets)
+    if on_region then on_region(entry, region) end
     if pattern then
       local base = Path.fold(canonical(region))
       local prefix = base:sub(-1) == "/" and base or base .. "/"
@@ -148,6 +149,10 @@ function M.compile(scope, cwd, already_absolute, brackets)
   return function(path)
     return match_absolute(Path.absolute(path, cwd, nil, base_cache))
   end
+end
+
+function M.compile(scope, cwd, already_absolute, brackets)
+  return compile(scope, cwd, already_absolute, brackets)
 end
 
 -- Prove a directory cannot contain an admitted file without scanning it.
@@ -236,12 +241,8 @@ function M.query(scope, root, enabled)
       missing = {},
     }
   end
-  local matches = M.compile(scope, root)
   local roots, missing, seen = {}, {}, {}
-  -- Empty includes admit every path; searches still start at the project root.
-  local search_entries = #includes == 0 and { "." } or includes
-  for _, entry in ipairs(search_entries) do
-    local path = include_region(entry, root)
+  local function add_root(entry, path)
     local key = Path.fold(path)
     if seen[key] == nil then
       local stat = Platform.uv.fs_stat(path)
@@ -250,6 +251,10 @@ function M.query(scope, root, enabled)
     end
     if not seen[key] then missing[#missing + 1] = entry end
   end
+  -- Resolve each include once so a bracket directory appearing or disappearing
+  -- mid-query cannot change the search boundary independently of the matcher.
+  local matches = compile(scope, root, false, nil, add_root)
+  if #includes == 0 then add_root(".", Path.absolute(".", root)) end
   return {
     roots = roots,
     restricted = true,

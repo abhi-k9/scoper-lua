@@ -1,1 +1,3 @@
 lua/scoper/vendor/decoder.lua
+cli/vendor/
+cli/normalize.lua

@@ -1,6 +1,6 @@
 # CLI and protocol v1
 
-Run `scoper help` for command syntax. Global `--project-root PATH` defaults to the current directory. `--state-dir DIR` selects an explicit legacy storage directory for the invocation. `SCOPER_STATE_DIR` supplies the same choice to Neovim and the CLI. Use an absolute directory when sharing it between processes.
+Run `scoper help` for command syntax. Global `--project-root PATH` defaults to the current directory. `--state-dir DIR` selects an explicit legacy storage directory for the invocation. `SCOPER_STATE_DIR` supplies the same choice to Neovim and the CLI. Use an absolute directory when sharing it between processes. An empty environment variable uses the default location. Explicit path options require a nonempty value.
 
 ## Commands
 
@@ -60,9 +60,11 @@ In JSON mode the executable writes an envelope with `protocol`, `ok` and either 
 {"protocol":1,"id":"picker-17","ok":true,"result":{"matches":[true,false]}}
 ```
 
+State and project config files require UTF-8. Saved scopes may contain fields added by other tools. Scoper preserves these fields in state. Both the CLI and Neovim export only `include` and `exclude` for each scope in `.scoper.json`. When building an API snapshot from `scope.show`, copy just these two arrays into `definition`. Extra snapshot fields are rejected.
+
 `scope.query` returns `restricted`, `roots`, `excludes` and `missing`. An unrestricted query has null roots. A restricted query with an empty roots array has zero search candidates. For API mutations, pass `name` for a scope, `paths` for include/exclude changes, or `path` for a database selection. For grep, pass `pattern` and optional `literal`. To read a named scope for a search, pass `scope`.
 
-Plain file listings use newline records. Use `files --null` for byte-exact path handling. JSON file and grep records represent non-UTF-8 filenames as objects with a base64 `bytes` member. Grep results include the path, one-based line and byte column, matching text and ripgrep submatch spans. JSONL emits a header, result records, and a final summary or error. A missing footer means the stream was interrupted. Callers should drain stdout and stderr concurrently. A missing ripgrep returns a dependency error. Cancellation stops the active search child.
+Plain file listings use newline records. Plain grep terminates each result with a newline even when the source file lacks a final newline. JSON and JSONL preserve the original line ending. Use `files --null` for byte-exact path handling. JSON file and grep records represent non-UTF-8 filenames as objects with a base64 `bytes` member. Grep results include the path, one-based line and byte column, matching text and ripgrep submatch spans. JSONL emits a header, result records, and a final summary or error. A missing footer means the stream was interrupted. Callers should drain stdout and stderr concurrently. A missing ripgrep returns a dependency error. Cancellation stops the active search child.
 
 | Exit | Meaning |
 |---:|---|
@@ -82,6 +84,8 @@ Both runtimes initially use the existing Neovim per-project data directory. `sco
 2. Repeat without `--dry-run`. Scoper takes the writer locks, publishes and verifies the v1 document, and activates the new store for this project. Known fields are validated and unknown state fields survive the copy. Keep both directories. The old document stays available for recovery.
 3. Continue configuring new processes with the original legacy directory. The per-project marker resolves the active target. If an installation used a custom directory, keep the same `SCOPER_STATE_DIR`. An interrupted import can be retried.
 4. Use `state migrate --from LEGACY --rollback` to reactivate the original if the target is still at its cutover version. Subsequent edits require reconciliation before rollback. Reopening an older editor that predates activation markers would resume writing its original store.
+
+Keep migrations to one hop. A target that already points to another store is rejected, including a reverse migration back to the original directory. To undo a move, use `--rollback`. If the activated file disappears or becomes invalid, saves are blocked. Restore a valid file and reload the editor state before retrying.
 
 Unknown state fields can contain numeric IDs larger than Lua’s exact integer range. Neovim and the CLI preserve their JSON number spelling on subsequent saves and migration. An ID already rounded by an older release requires its original value to restore it.
 

@@ -185,10 +185,27 @@ function M.user()
   end)
 end
 
+-- The saved state can contain fields owned by other tools. Only the public
+-- scope definition belongs in a strict, shareable project config.
+function M.export_session(session, settings, overwrite)
+  local scopes = Host.object()
+  for name, definition in pairs(session.state.scopes) do
+    scopes[name] = { include = definition.include, exclude = definition.exclude }
+  end
+  return M.export(session.root(), {
+    version = 1,
+    scopes = scopes,
+    active = session.active_name(),
+    enabled = session.is_enabled(),
+    settings = settings,
+  }, overwrite)
+end
+
 function M.export(root, doc, overwrite)
   local ok, err = pcall(M.validate, doc, true)
   if not ok then return false, tostring(err) end
   local encoded = Host.json.encode(doc, { indent = "  ", sort_keys = true }) .. "\n"
+  if not Host.json.valid_utf8(encoded) then return false, "config requires UTF-8" end
   if #encoded > LIMIT then return false, "export exceeds 1 MiB" end
   local path = M.path(root)
   local stat, stat_err, code = Host.uv.fs_lstat(path)

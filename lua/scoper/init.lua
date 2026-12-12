@@ -209,13 +209,7 @@ function M.export_project_config(overwrite)
     settings.lsp[key] = config.lsp[key]
   end
   if settings.lsp.mode == nil and config.lsp.clangd then settings.lsp.mode = "filtered" end
-  return require("scoper.project_config").export(State().root(), {
-    version = 1,
-    settings = settings,
-    scopes = vim.deepcopy(State().state.scopes),
-    active = State().active_name(),
-    enabled = State().is_enabled(),
-  }, overwrite)
+  return require("scoper.project_config").export_session(State(), settings, overwrite)
 end
 
 function M.patch(opts)

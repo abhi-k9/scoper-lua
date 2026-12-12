@@ -4,12 +4,13 @@ local cache = vim.fn.stdpath("cache") .. "/config-tests"
 local run = vim.fn.tempname()
 vim.o.shadafile = "NONE"
 vim.env.NVIM = nil
+vim.env.SCOPER_STATE_DIR = nil
 vim.env.NVIM_APPNAME = "nvim"
 vim.env.XDG_STATE_HOME = run .. "/state"
 vim.env.XDG_CONFIG_HOME = run .. "/config"
 vim.env.XDG_CONFIG_DIRS = run .. "/system-config"
 vim.env.XDG_DATA_DIRS = run .. "/system-data"
-vim.env.XDG_DATA_HOME = cache .. "/data"
+vim.env.XDG_DATA_HOME = run .. "/data"
 vim.env.XDG_CACHE_HOME = cache .. "/cache"
 vim.env.NVIM_LOG_FILE = run .. "/nvim.log"
 assert(vim.fn.mkdir(run, "p") == 1)
