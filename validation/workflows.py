@@ -180,12 +180,17 @@ assert(not vim.uv.fs_stat(path))
 assert(vim.fn.writefile(contents,path,"b")==0)
 assert(s.reload({force=true,quiet=true}).persisted)
 -- A second activation after opening the editor must invalidate this writer.
-local marker=path..".migration.json"
-local next_marker={version=1,target=arg[2],source_digest="old",target_digest="new"}
-assert(vim.fn.writefile({vim.json.encode(next_marker)},marker)==0)
+local dir=vim.fs.dirname(path)
+local function migrate(opt)
+  local cmd={vim.env.SCOPER_EXECUTABLE,"--project-root",arg[2],"state","migrate",
+             "--from",dir,"--to",dir.."-next",opt}
+  local result=vim.system(cmd):wait()
+  assert(result.code==0,result.stderr)
+end
+migrate()
 local saved,outcome=s.save()
 assert(not saved and outcome.reason=="conflict")
-assert(vim.uv.fs_unlink(marker))
+migrate("--rollback")
 assert(s.reload({force=true,quiet=true}).persisted)
 assert(s.add_excludes({"**/generated/**"})==1)
 assert(s.last_result().persisted)
