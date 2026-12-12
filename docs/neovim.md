@@ -1,66 +1,53 @@
-# scoper.nvim
+# Scoper for Neovim
 
-Scope searches to selected directories, files or globs. Optionally select a
-compilation database for clangd, with or without filtering it. Built for
-monorepos and large C/C++ codebases.
+Use named scopes to narrow file searches, grep results and, optionally, the
+compilation database clangd indexes. A scope can include directories, files
+and globs. The project’s selected build stays the same when you switch scopes.
 
-## Idea
+## Install (lazy.nvim)
 
-You're working in `repo/services/api/` for the next three days. You don't
-want `<leader>fg` to grep through `repo/legacy/`, `repo/vendor/`, and
-`repo/third-party/`. With Scoper:
+Scoper supports Neovim 0.12.x and 0.13.x, starting at 0.12.0. Save this
+[lazy.nvim](https://lazy.folke.io/) spec in your plugin configuration.
+`main` tells lazy.nvim which module provides `setup()`.
+
+```lua
+return {
+  "abhi-k9/scoper-lua",
+  main = "scoper",
+  lazy = false,
+  opts = {},
+}
+```
+
+For a local checkout, replace `"abhi-k9/scoper-lua",` with
+`dir = "/absolute/path/to/scoper-lua",`. For an unpacked release, follow the
+[runtime path instructions](../README.md#try-a-scope). Use one installation
+per editor so the commands and Lua modules come from the same copy.
+
+The plugin works without a standalone executable. Telescope and fzf-lua are
+optional. See [search within scope](#search-within-scope) for backend details
+and [clangd integration](#clangd-integration) to enable automatic filtering.
+
+## Try a scope
+
+Start Neovim in the project root. For a fresh project with `services/api` and
+`shared/proto` directories, try these commands.
 
 ```vim
 :ScoperNew api
 :ScoperAdd services/api/ shared/proto/
 :ScoperExclude **/node_modules/**
 :ScoperToggle
+:ScoperShow
 :ScoperGrep TODO
 ```
 
-Now `:ScoperGrep` and `:ScoperFind` return in-scope paths. Your
-existing `<leader>ff` / `<leader>fg` are untouched — Scoper deliberately
-provides separate commands.
+The panel should show scope `api` with filtering enabled. Press `q` to close
+it before searching. `:ScoperGrep` and `:ScoperFind` now search the two
+selected directories. Your existing search mappings stay unchanged.
+If you already use scopes, check `:ScoperStatus` first and skip
+`:ScoperToggle` when filtering is already enabled.
 
-For clangd users, `filtered` mode writes an immutable scoped database to the
-cache and refreshes this project's clients. `selected` mode uses the complete
-chosen build; `native` leaves clangd's own discovery under your control. Search
-scopes and build selection remain independent.
-
-## Install (lazy.nvim)
-
-Scoper supports Neovim 0.12.x and 0.13.x. The minimum version is 0.12.0.
-
-Local plugin:
-
-```lua
-{
-  dir = "~/projects/scoper.nvim",
-  config = function()
-    require("scoper").setup({
-      lsp = {
-        mode = "filtered",            -- opt in to managed filtered integration
-        -- Base flags scoper launches clangd with (it prepends its own
-        -- --compile-commands-dir on top when applicable). Optional —
-        -- shown here with the defaults. Pass your own list to REPLACE
-        -- this list wholesale; lists are not merged element-by-element.
-        -- Existing server argv is inherited unless lsp.cmd is supplied.
-        clangd_args = {
-          "--background-index",
-          "--clang-tidy",
-          "--completion-style=detailed",
-          "--header-insertion=iwyu",
-        },
-      },
-      default_excludes = {            -- every new scope starts with these
-        "**/node_modules/**",
-        "**/.git/**",
-        "**/target/**",
-      },
-    })
-  end,
-}
-```
 
 ## Commands
 
@@ -104,13 +91,38 @@ three shapes:
 
 ### Project configuration
 
-Optional [`.scoper.json`](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-project-config.md) files provide settings
-and initial named scopes per configured root. Existing saved state is retained.
+Put an optional `.scoper.json` in the project root. This example selects the
+`api` scope on first load and excludes generated files.
 
-| Command | What |
+```json
+{
+  "version": 1,
+  "scopes": {
+    "api": {
+      "include": ["services/api", "shared/proto"],
+      "exclude": ["**/generated/**"]
+    }
+  },
+  "active": "api",
+  "enabled": true
+}
+```
+
+Project settings apply on load. For a project with saved state, reload the
+settings first. Use `:ScoperConfigReload!` only when you also want to import
+the scope definitions.
+
+| Command | Effect |
 |---|---|
-| `:ScoperConfigExport[!]` | Export current settings/scopes as readable JSON; `!` replaces an existing file. |
-| `:ScoperConfigReload[!]` | Reload project settings; `!` also applies configured scope definitions. |
+| `:ScoperConfigExport` | Write settings and named scopes to a new `.scoper.json`. Review paths before sharing it. |
+| `:ScoperConfigExport!` | Replace an existing configuration file. |
+| `:ScoperConfigReload` | Reload settings and keep saved scope definitions. |
+| `:ScoperConfigReload!` | Also replace matching scopes and apply any specified `active` and `enabled` values. Other scopes and the saved build selection survive. |
+
+Put shared options such as `picker`, `default_excludes`, `compilation_database`
+and `lsp.mode` under `settings`. Keep executable paths, compiler trust and Lua
+callbacks in your own Neovim configuration. See [configuration precedence](architecture.md#configuration-and-state).
+
 
 ### Scope management
 
@@ -135,7 +147,7 @@ existing project. The enabled state is persisted alongside the active scope.
 
 ### Search within scope
 
-See the [glob cheatsheet](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/glob-cheatsheet.md) for common include/exclude patterns.
+See [scope matching](#how-it-decides-whats-in-scope) for include and exclude rules.
 
 | Command | What |
 |---|---|
@@ -188,9 +200,8 @@ this project's clangd is not running.
 
 ## Help inside panels and selectors
 
-`:ScoperShow` has a `q` / Esc footer and named close mappings. It needs no
-separate help plugin. When hosted by this config, Normal-mode F1 / `<leader>?`
-also lists those local mappings.
+`:ScoperShow` lists the project root, scope, persistence and database status.
+Press `q` or Esc to close the panel.
 
 Telescope searches and multi-selection dialogs provide F1 and Normal-mode `g?`
 for the native key reference. Multi-selection shows Tab/Enter hints and names
@@ -234,16 +245,15 @@ Special cases:
 - Paths with spaces are supported. Picker paths remain literal; a backend that
   would expand a literal path into another location is refused.
 
-The [state and scope guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-core-notes.md) documents the shared
-query representation, project resolver, snapshots and compatibility boundaries.
+For a single path use `require("scoper").is_in_scope(path)`. To classify many
+paths, capture `local matches = require("scoper").matcher()` once and call
+`matches(path)` for each row. Capture a new matcher after a
+[`ScoperChanged` event](#events).
 
 ### Displaying scope membership in Neo-tree
 
-The host configuration also provides `:ScoperMarkersToggle` for optional Neo-tree
-markers and `:ScoperFilterToggle` for an optional includes-minus-excludes view.
-These host commands change presentation only and are not part of the standalone
-Scoper plugin. Filtering retains navigation ancestors and uncertain directories;
-see the host [explorer settings](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/configuration/search-session-configuration.md#optional-scoped-only-neo-tree-view).
+Explorer integrations can use Scoper’s Lua API to mark files and decide
+which directories to keep visible. The explorer owns its commands and keymaps.
 
 `require("scoper").excluded_directory_matcher(root)` returns a captured predicate
 that proves a directory subtree outside the effective scope, either through
@@ -274,23 +284,20 @@ unsaved local changes. Its named scopes and selected build are separate:
 }
 ```
 
-So per project you can keep as many scopes as you want; one is active at
-a time, and switching is cheap. The typical monorepo setup:
+Only one scope is active at a time. Try the following in a fresh monorepo.
+If filtering is already enabled, skip the toggle.
 
 ```vim
 :cd ~/work/monorepo
-
 :ScoperNew frontend
 :ScoperAdd apps/web packages/ui
 :ScoperExclude **/dist/**
-
 :ScoperNew backend
 :ScoperAdd services packages/shared
 :ScoperExclude **/__pycache__/**
-
-:ScoperUse frontend     " telescope/grep/clangd all filter to web/ui
-" ... work for a while ...
-:ScoperUse backend      " clangd auto-reloads (debounced) against the new scope
+:ScoperToggle
+:ScoperUse frontend
+:ScoperUse backend
 ```
 
 `:ScoperFind`, `:ScoperGrep`, and the clangd
@@ -337,12 +344,8 @@ State behavior:
 
 ## Suggested keymaps
 
-> If you're reading this inside the bundled Neovim config: `<leader>S`
-> is free there today, but check `:checkhealth which-key` after adding
-> a prefix — the host config owns `<leader>s` (grug-far search/replace)
-> and single-key flash motions live on `s`/`S` in visual mode, so a
-> slow-typed chord behaves best with a prefix registered as a
-> which-key group.
+Scoper leaves global mappings to your configuration. Choose an unused prefix
+and add the mappings you want after loading the plugin.
 
 ```lua
 local s = "<leader>S"   -- pick your own prefix
@@ -357,18 +360,28 @@ vim.keymap.set("n", s .. "g", "<cmd>ScoperGrep<cr>",   { desc = "Scope grep" })
 vim.keymap.set("n", s .. "r", "<cmd>ScoperReplace<cr>",{ desc = "Scope replace (availability checked)" })
 ```
 
-Lualine component:
-
-```lua
-sections = {
-  lualine_x = { require("scoper").lualine, "encoding", ... },
-}
-```
+To show the active scope in lualine, add `require("scoper").lualine` to a
+section such as `lualine_x`.
 
 ## clangd integration
 
-The integration is optional in standalone Scoper. The bundled host retains its
-existing automatic filtered behavior. Select an explicit mode in `setup()`:
+Automatic clangd integration is off by default. To enable it in the lazy.nvim
+spec, replace `opts = {},` with
+`opts = { lsp = { mode = "filtered", startup = "fallback" } },`.
+For a manual installation, use the equivalent setup call.
+
+```lua
+require("scoper").setup({
+  lsp = {
+    mode = "filtered",
+    startup = "fallback",
+  },
+})
+```
+
+Configure your clangd server first, then load Scoper before calling
+`vim.lsp.enable("clangd")`. Your LSP configuration still provides the server
+and filetypes. Scoper chooses the database and manages refreshes.
 
 | `lsp.mode` | Behavior |
 | --- | --- |
@@ -381,38 +394,49 @@ If mode is absent, legacy `lsp.clangd=true` maps to automatic filtered integrati
 `false` disables automatic integration while preserving explicit manual reloads.
 An explicit disabled mode is stricter than that legacy boolean.
 
-Standalone setup defaults to `lsp.clangd=false`, so it does not automatically
-reconfigure clangd until integration is enabled. The host supplies its filtered
-default explicitly; copying a standalone setup does not implicitly reproduce
-every host policy.
+### Select a build
 
-Select arbitrary nested/external databases through `compilation_database.path`,
-a main-editor resolver or ordered candidates, or persist a selection with
-`:ScoperDatabase`. No build generator is run and Debug/Release databases are never
-merged automatically. Explicit modes refuse ambiguous default discovery; choose
-a path or an ordered candidate list to express priority.
+If your project has several builds, run `:ScoperDatabase build/debug` or give
+the full path to a database file. `:ScoperDatabase!` clears the saved choice.
+Scoper never runs a build generator or merges multiple builds.
+
+1. The saved project selection takes precedence over configured discovery.
+2. Without a saved choice, Scoper uses `compilation_database.resolver` when
+   supplied, otherwise `compilation_database.path`. A resolver receives the
+   project snapshot. Return a path, `nil` to try candidates or `false` to stop.
+3. An explicit `compilation_database.candidates` list selects the first existing
+   file in order. Default discovery checks the root, `build/`, `out/` and
+   top-level `cmake-build-*` directories for `compile_commands.json`.
+   Explicit managed modes report ambiguity if several distinct files match.
+
 Automatic discovery stops after 4,096 root entries or 256 candidates (including
 the three fixed locations), returning a limit reason instead of selecting from
 an incomplete list. Set an explicit path to bypass the scan. Configured candidate
 lists also have a maximum of 256 entries.
 
-Managed modes preserve inherited or explicit clangd argv and server environment.
-Scoper only replaces the compilation-directory flag when selecting an input.
-Native mode preserves the user's existing `.clangd`/upward discovery behavior.
-`lsp.query_drivers` is a compiler execution whitelist; use trusted exact paths or
-intentionally chosen globs. The host no longer infers broad permissions from a
-compiler prefix or grants hard-coded MSYS paths.
+Managed modes inherit the server arguments and environment. Set `lsp.cmd` to
+supply argv explicitly, which is required when the configured command is a
+function. Scoper appends `lsp.clangd_args` and `lsp.extra_args` and manages
+the compilation-directory flag. The default `lsp.clangd_args` list contains
+`--background-index`, `--clang-tidy`, `--completion-style=detailed` and
+`--header-insertion=iwyu`. Set `clangd_args = {}` to omit all four flags.
+Only add trusted compiler paths or globs to `lsp.query_drivers`, since
+clangd may run matching drivers.
 
-Filtering and reloads normally prepare data in a background editor. If a worker
-cannot run, compatibility reloads may filter in the main editor and report that
-fallback once; strict `startup="prepare"` reports failure instead. The default
-`lsp.startup="fallback"` uses a previous filtered object or the selected full
-input on a cold miss, then refreshes asynchronously. For a filtered first
-attachment, `startup="prepare"` provides a bounded asynchronous startup gate;
-a failure or timeout leaves the buffer unattached with a reported reason.
-Parent-directory watching notices source-database atomic replacement, with a
-cheap `FocusGained` check as fallback. Source-only changes can therefore refresh
-without editing the scope. Automatic semantic no-ops suppress restarts.
+### Startup and refresh
+
+| `lsp.startup` | On a cold cache |
+|---|---|
+| `"fallback"` (default) | Start with an intact previous result or the complete selected database, then refresh in the background. If the worker fails to start, a reload can warn once and filter in the editor. |
+| `"prepare"` | Wait for preparation before attaching through `vim.lsp.enable()`. Failure or timeout leaves the buffer unattached and reports the reason. The default `lsp.prepare_timeout_ms` is 5000. |
+
+See [worker selection](#standalone-companion-and-shared-state) for the CLI
+and headless Neovim options.
+
+By default, Scoper watches the directory containing the selected database
+so it can detect a build tool replacing the file. It also checks the file
+when Neovim regains focus. If the effective database and launch arguments
+are unchanged, an automatic refresh leaves running clients alone.
 
 Other projects' clients remain untouched. Restarting retains graceful-shutdown,
 exit-poll and duplicate-client guards; obsolete project/scope/build work cannot
@@ -422,24 +446,15 @@ restores command/root providers only while Scoper still owns them.
 Restart recovery waits asynchronously for confirmed client exit before reattaching.
 The defaults are `lsp.shutdown_timeout_ms=5000` (grace before requesting forced
 termination) and `lsp.exit_timeout_ms=15000` (additional exit-recovery time).
-These are maximum waits, not fixed delays: an exited client is replaced on the
-next poll. Slow shutdowns can recover automatically within the combined budget
-without a warning at the former 3.5-second deadline. A client still registered
-at the final deadline is reported and left alone; after it exits, use
-`:ScoperLspReload` to retry. Retries also wait for clients already stopping and
-do not resend stop requests. A forced-stop request does not prove process exit.
+Scoper can replace a client on the first poll after it exits. If the client
+is still registered at the final deadline, Scoper reports it and waits for
+you to retry. After it exits, use `:ScoperLspReload`. Retrying while a client
+is already stopping waits for it to exit without sending another stop request.
 
 Both options accept integer milliseconds from 1 to 600000 in setup options or
 `.scoper.json` under `settings.lsp`; `:ScoperConfigExport` preserves explicit
-values. In the host config, personal overrides go in `local.lua`, for example:
-
-```lua
-return {
-  scoper = {
-    lsp = { shutdown_timeout_ms = 8000, exit_timeout_ms = 20000 },
-  },
-}
-```
+values. To adjust the budgets, set `shutdown_timeout_ms` and `exit_timeout_ms`
+in the same `lsp` table as `mode`.
 
 Scope changes during recovery use the latest configuration; a project change or
 cancelled automatic integration does not reattach the old project's buffers.
@@ -456,11 +471,26 @@ not protection against deliberate metadata-preserving tampering. Close editors
 using the cache before deleting it; automatic cross-editor cache deletion is not
 performed.
 
-See the [integration guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-integration-notes.md) for full mode
-and compatibility tables, source precedence/limits, query-driver trust,
-startup/refresh policy, ownership and public status fields. This guide's
-remaining sections describe clangd behavior that filtering cannot generalize
-away.
+### Inspect the last preparation
+
+Use `:ScoperShow` for a summary. For details, run this in Neovim.
+
+```vim
+:lua vim.print(require("scoper").status_snapshot().lsp)
+```
+
+The `lsp` field is present once the adapter has loaded. Inspect
+`selection.path` and `selection.reason` for the selected build, `freshness` for
+the current preparation and `startup.state` for the attachment gate.
+`worker.outcome` and `worker.ms` describe the last background attempt. A
+cache hit can update the result without launching a worker, so those fields
+can describe an earlier run. Before the first attempt, `worker` is absent.
+
+If discovery is ambiguous, select a build explicitly. If preparation fails,
+check `info` and the source database. Each record needs a string `file`,
+a string `directory` and either a string `command` or a list of string
+`arguments`. Scoper validates records even outside the active scope and keeps
+previous output intact on error. After fixing the input, run `:ScoperLspReload`.
 
 ### clang-tidy checks
 
@@ -541,10 +571,14 @@ responsibility.
 
 ## Data location
 
-| Thing | Path |
+| Data | Default Neovim location |
 |---|---|
 | Per-project state | `stdpath("data")/scoper/<hash>.json` |
-| Filtered compile_commands | `stdpath("cache")/scoper/<hash>/<scope>/<scope-hash>/objects/<digest>/` |
+| Prepared databases | `stdpath("cache")/scoper/<hash>/<scope>/<scope-hash>/objects/<digest>/compile_commands.json` |
+
+An explicit `SCOPER_STATE_DIR` or a [state migration](interface.md#state-migration)
+can change the state location. Scope names that cannot serve as portable
+directory names use a hashed component in the cache.
 
 `<hash>` is the first 16 hex digits of the sha256 of the project path
 (lower-cased on Windows). State must be a JSON object; arrays and other root
@@ -559,9 +593,10 @@ only after closing relevant editors.
 State files carry schema version 1. Unversioned files migrate on save; newer
 unsupported schemas block saves instead of being overwritten.
 
-Deleting the state directory resets saved scopes and the saved build selection.
-Deleting the cache directory after closing its editors only removes rebuildable
-filtered databases.
+Back up the state directory before changing storage locations. It contains
+saved scopes and build selections, and may contain migration markers.
+Cache objects are rebuildable. Close editors using the cache before removing
+old objects.
 
 ## Events
 
@@ -580,10 +615,12 @@ vim.api.nvim_create_autocmd("User", {
 })
 ```
 
-`require("scoper").snapshot()` and `status_snapshot()` return isolated copies.
-Use supported mutators and capture revisions for delayed work; legacy mutable
-accessors do not track direct writes. See the [state guide](https://github.com/abhi-k9/nvim-config/blob/27f1f799663f8cb9e1a74ae49369ef0b54b5a9a5/docs/scoper/scoper-core-notes.md)
-for field/return contracts and explicit conflict recovery.
+`require("scoper").snapshot()` returns a copy of the project root, active
+scope and definition, enabled flag, database selection, revision, last result
+and unsaved flag. `status_snapshot()` also includes [LSP status](#inspect-the-last-preparation)
+when available. Use the plugin’s commands or Lua functions to change state.
+For delayed work, check the root and revision before applying a result.
+See [conflict recovery](#multiple-scopes-per-project) if a save fails.
 
 ## Limitations
 
@@ -611,34 +648,36 @@ for field/return contracts and explicit conflict recovery.
 
 ## Testing
 
-Unit tests live under `tests/` and use [plenary.nvim](https://github.com/abhi-k9/plenary.nvim)'s
-busted-style runner, one Neovim process per spec file, run sequentially. The Windows-only
-rules (case-insensitive paths, device prefixes, root- and
-drive-relative paths) run on every OS by forcing the Windows branch.
-This repository’s CI runs the suite on Ubuntu, macOS and Windows.
+Run tests from the root of a `scoper-lua` checkout with Git and Neovim
+on PATH. The runner loads the checkout and a pinned copy of
+[Plenary](https://github.com/abhi-k9/plenary.nvim). It isolates the editor
+configuration and runs each spec file in a separate process. The first run
+needs network access to fetch Plenary. Further runs reuse the test cache.
 
-```bash
-make test      # plenary specs (uses its own Plenary clone under stdpath('cache')/config-tests)
-make lint      # luacheck lua/ plugin/ tests/
-make format    # stylua in place (aligned blocks are fenced with
-               #   -- stylua: ignore start / -- stylua: ignore end)
-make fmt-check # stylua --check (no writes)
-make check     # lint + fmt-check
-make clean     # delete the cloned test dependencies
-```
-
-Or, without make, the raw command for running tests:
-
-```bash
+```sh
+nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
 nvim --headless --noplugin -u NONE -l tests/run.lua
 ```
 
-Static-analysis tools:
+The first command runs one spec. The second runs the whole suite. A failed
+test or invalid path gives a nonzero exit status.
 
-| Tool | Purpose | Install |
-|---|---|---|
-| luacheck | unused locals, accidental globals, typos | `luarocks install luacheck` |
-| stylua   | code formatting | `cargo install stylua` (or download release) |
+For static checks, put `luacheck` and `stylua` on PATH. With LuaRocks and
+Cargo available, install them with `luarocks install luacheck` and
+`cargo install stylua`.
+
+| Make target | Effect |
+|---|---|
+| `make test` | Run the full editor suite. |
+| `make lint` | Run Luacheck on `lua/`, `plugin/` and `tests/`. |
+| `make fmt-check` | Check formatting with StyLua. |
+| `make check` | Run both static checks. |
+| `make format` | Reformat the Lua files in place. |
+| `make clean` | Remove the downloaded test dependencies. The next test run fetches Plenary again. |
+
+Use the [build instructions](../README.md#build-and-test) to exercise the
+CLI worker and the [validation guide](validation.md#current-checks) to
+choose a regression test.
 
 ### What's covered
 
@@ -669,15 +708,29 @@ Static-analysis tools:
   `--noplugin`) and runs the commands and their completion;
   `init_spec` covers `setup()` and which directory changes it follows.
 
-`state_concurrency_spec` starts two real editors at a save barrier and tests
-dead-owner recovery. The host config's `tests/scoper_telescope_spec.lua` runs
-the actual pinned Telescope and ripgrep. Standalone specs still use controlled
-picker modules and LSP clients; a full native debugger/clangd matrix is not
-covered by this suite.
-
+`state_concurrency_spec` starts two editors at a save barrier and tests
+dead-owner recovery. The LSP specs use simulated clients and run real
+database workers. The [recorded integration checks](validation.md#standalone-release-candidate)
+also cover a live clangd session and external picker integrations.
 
 ## Standalone companion and shared state
 
-For cold compilation database jobs, Neovim probes the configured executable, then uses the bundled binary or the first Scoper on PATH when no path was configured. Set `require("scoper").setup({ executable = "/absolute/path/to/scoper" })` or set `SCOPER_EXECUTABLE` to choose a binary. The Lua option takes precedence. An unavailable or incompatible companion uses the headless Neovim worker. Set `executable = false` to select that worker explicitly. Picker row matching runs inside the editor in both modes.
+Neovim selects a worker for background database jobs in this order.
 
-The CLI and plugin use Neovim's legacy project data location by default. Use the same absolute `SCOPER_STATE_DIR` for both when sharing a custom store. Follow the migration guide to move a project to the portable state directory and retain rollback information. [State migration](interface.md#state-migration)
+1. Set `executable = false` in `setup()` to force the headless Neovim worker.
+   A string value selects an absolute path to the CLI.
+2. With no Lua option, `SCOPER_EXECUTABLE` can supply the absolute path.
+3. With neither setting, Scoper looks for the bundled `bin/scoper`
+   (`bin/scoper.exe` on Windows), then for `scoper` on PATH.
+
+The selected executable must report protocol 1 and the `cdb.worker.v1`
+capability in `scoper version --json`. If the selected binary is missing or
+incompatible, Neovim uses its headless worker. Picker row matching always
+runs inside the editor.
+
+The CLI and plugin normally share project state. If they disagree, compare
+`scoper status --json` with `:lua vim.print(require("scoper").snapshot())`.
+Check the project root, active scope and enabled flag. Set the same absolute
+`SCOPER_STATE_DIR` in both environments for a custom store. Use the
+[state migration procedure](interface.md#state-migration) to move an
+existing project. Changing the variable alone selects a different directory.

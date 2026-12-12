@@ -1,5 +1,9 @@
 # Scoper reference behavior
 
+This document describes the historical implementation used for comparison.
+For the current code, see the [architecture guide](architecture.md),
+[Neovim setup](neovim.md) and [CLI protocol](interface.md).
+
 The reference is `abhi-k9/nvim-config@f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32`. The bundled plugin has 15 Lua modules (5,019 lines), a command entry point and 25 spec files. Its host supplies defaults and consumes its APIs. The dedicated Scoper repository started empty. Keeping the reference pinned allows future implementations to run against an independent oracle. [Source tree](https://github.com/abhi-k9/nvim-config/tree/f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32/scoper.nvim)
 
 ## Ownership by component

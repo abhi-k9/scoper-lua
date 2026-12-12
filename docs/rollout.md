@@ -1,8 +1,8 @@
-# Extraction plan and future integrations
+# Editor integrations and distribution
 
 ## Implemented in Scoper 0.2
 
-The Neovim plugin, standalone CLI and Fresh picker ship from this repository. The imported plugin history starts at `3587cfc` and moves to the runtime root at `a57a3f8`.
+The [Neovim plugin](neovim.md), [standalone CLI](interface.md) and [Fresh file picker](../README.md#try-a-scope) ship together. The plugin supports Neovim 0.12.x and 0.13.x. The CLI includes its own runtime, so other editors can invoke it without installing Neovim.
 
 | Component | Implementation and verification |
 |---|---|

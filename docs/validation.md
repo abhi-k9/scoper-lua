@@ -1,5 +1,33 @@
 # Reference validation and performance
 
+## Current checks
+
+Start with the [build and test instructions](../README.md#build-and-test).
+Run the commands from a Git checkout. The database fixture records the
+revision with `git rev-parse HEAD`. A release archive includes the runtime
+and sources for rebuilding, while the checkout also provides the test suite
+and validation scripts.
+
+| What changed | What to run | What to check |
+|---|---|---|
+| Path matching and scope queries | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/scope_query_spec.lua` | Overlapping roots, excludes and missing paths preserve the expected membership. |
+| Database records and cache hits | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua` | Relative files use the command directory. Invalid records preserve prior output. A warm hit retains the previous worker status. |
+| Worker publication | `python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3` | The three cold runs produce one digest. All six concurrent writers succeed. The fixture verifies retained rows and source hashes. |
+| CLI, search and shared state | `python validation/workflows.py ./scoper` | The rebuilt CLI and Neovim agree on saved scopes, search results, migration, large IDs and database output. |
+| Editor integration | `make test` and `make check` | Run every spec, then Luacheck and StyLua. The [testing guide](neovim.md#testing) includes the direct Neovim command. |
+
+To check the companion, rebuild the CLI and set `SCOPER_EXECUTABLE` to its
+absolute path before repeating the database tests. For the headless worker,
+use a source checkout without a bundled executable, unset the variable and
+keep `scoper` off PATH. Use separate runs so each starts with a fresh editor.
+
+The [CI workflow](../.github/workflows/reference.yml) tests Neovim 0.12.0
+and 0.13.0 on Linux, Windows and both macOS architectures. Linux also tests
+0.12.7, which backported a clangd working-directory change. The nine jobs
+[passed on the cleanup merge](https://github.com/abhi-k9/scoper-lua/actions/runs/48903104721).
+The measurements below are snapshots of the cited revisions. The historical
+reference results include behavior that later versions fixed.
+
 ## Cold preparation and bulk search
 
 On Linux x86-64, Scoper at `7c017df` was compared with the released Lua v0.2.0 and Rust v0.1.0 packages. Each implementation ran 25 times in rotating order. The table gives median / p95 in milliseconds.
@@ -105,6 +133,8 @@ On the small run, 14 of 16 concurrent callers succeeded, two received E739 while
 
 On the first native Scoper matrix run, Ubuntu and Windows passed the pinned suite and generated fixture. The macOS reference suite failed with 71 failed assertions. Paths in failure output show the same temp root as `/var/folders/…` and `/private/var/folders/…` across tempname, cwd and buffer names. The repeat uses a physically spelled TMPDIR for the original suite. Preserve this first run as evidence of alias-sensitive behavior. Test distinct logical project identities separately from comparison of editor-returned aliases during extraction. [First native run](https://github.com/abhi-k9/scoper-lua/actions/runs/46229920760)
 
+The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The extracted publisher is evaluated separately with strict mode in each native CI job. [Native matrix and job logs](https://github.com/abhi-k9/scoper-lua/actions/runs/46230085803)
+
 ## Proposed acceptance gates
 
 Run reference and candidate on the same host/filesystem with equivalent fixtures and a warm OS page cache. Compare at least 25 paired samples for release decisions. These budgets are proposed tolerances, not measurements of a candidate.
@@ -114,5 +144,3 @@ Run reference and candidate on the same host/filesystem with equivalent fixtures
 - Cold worker p95 ≤175 ms on the small fixture. Start with ≤1.7 s and parent peak RSS ≤130 MiB on the large fixture. Collect 25 large samples and parent-plus-child memory before setting a total memory release limit. Keep cold work off the editor thread.
 - Standalone `version --json` process p95 ≤10 ms on this machine is an initial product target. For real scoped file/grep first result, compare both exact-result pipelines including dispatch and decoding. Budget one CLI startup plus 1.25× the reference first-candidate tail, initially about 15–16 ms on the small tree. Measure on native Windows/macOS and local/network disks before imposing machine-independent thresholds.
 - Replay real interactive picker queries while typing and switching scope with the same backend on both integrations. Record p50/p95 to first visible *eligible* result, dropped frames and canceled jobs. Proposed gate is ≤1.25× paired original p95, bounded concurrent jobs and zero obsolete results applied. Include an empty-result search and a query whose earliest candidates are all excluded.
-
-The repeat on the same pinned sources passed the reference suite and 128-file, two-build fixture on all three native operating systems. Ubuntu and macOS each reported 398 successful cases and one Windows-only case pending. Windows reported 406 successes. Parsed ordered records and source integrity passed on every host. Three cold preparations yielded three distinct digests on Ubuntu/macOS and two on Windows. One of six macOS concurrent callers reported the known directory race; all six succeeded on Ubuntu and Windows. These are characterization results. The extracted publisher is evaluated separately with strict mode in each native CI job. [Native matrix and job logs](https://github.com/abhi-k9/scoper-lua/actions/runs/46230085803)

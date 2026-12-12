@@ -1,54 +1,130 @@
 # ADR 001 · Shared Lua core and standalone CLI
 
-**Status:** proposed for review. **Decision:** extract one Lua 5.1/LuaJIT-compatible core. Load it directly in Neovim for synchronous snapshots, mutations and captured matchers. Package the same source with its own runtime as the `scoper` executable. Other editors use versioned subprocess commands. Move the existing expensive database worker to that executable once parity is established.
+**Accepted and implemented in Scoper 0.2.** Neovim loads the core directly.
+The standalone `scoper` executable packages the same modules with Luvi.
+Both can prepare compilation databases. Neovim owns the clangd client and
+decides when to start, refresh or stop it.
 
-Scoper 0.2 shares the matcher, path handling, project state and compilation database preparation across both runtimes. Neovim can run cold jobs in the standalone companion or the headless worker. This document records the design choices and original proposals. The [CLI guide](interface.md) and [Neovim guide](neovim.md) describe shipped behavior.
+[Neovim setup](neovim.md#install-lazynvim) · [CLI protocol](interface.md) · [Build and test](../README.md#build-and-test) · [Original design proposal](https://github.com/abhi-k9/scoper-lua/blob/3a67c6817cb42d49ca9033725c427142e564fb62/docs/architecture.md)
 
 ## Why this boundary
 
-The reference already has an unusually good split. `Scope.compile` produces a closure that Telescope, fzf-lua and Neo-tree call synchronously. It can classify a path that does not exist. On the recorded 4,096-path Linux fixture, a full captured batch took 32 ms median, a warm database preparation took 0.16 ms and launching an empty headless editor took 7.65 ms. In contrast, preparing 65,536 database entries took roughly 1.2 seconds. A subprocess is an appropriate unit for a complete search or cold database job. One subprocess per eligible row, redraw or cache probe would change the plugin's cost model. A list of known files also cannot answer the existing arbitrary-path API. [Measurements](validation.md)
+A picker may test thousands of paths for a single query. An explorer can ask
+about paths that do not yet exist. Both need an immediate answer from a
+captured matcher. Calling a program for every path adds process startup to
+every row. Enumerating known files in advance would miss new paths.
 
-| Option | Correctness, compatibility and integration | Latency, concurrency and errors | Maintenance, deployment and growth |
-|---|---|---|---|
-| A. Rust CLI | Typed structures and robust OS path/argv libraries. Requires re-characterizing LPeg, Lua mutation returns and nonexisting-path callbacks. Excellent generic editor entry point. | Process isolation and streaming are straightforward. No measured Rust timing yet. Hot synchronous predicates require a second mechanism. | One portable binary per target, offline after installation. Cargo lock, release builds and Rust development skills. Strong future option for a bounded performance bottleneck. |
-| B. Native shared library/bindings | A native matcher can satisfy Neovim synchronously. A consistent ownership, string/byte, allocation and error ABI would be needed for each direct caller. | Lowest boundary cost for a row. Blocking calls can freeze or crash a hosting editor. Workers remain necessary for large CDBs. | Per-target and architecture-specific libraries plus LuaJIT, WASM or other bindings. Harder offline packaging, compatibility testing and version skew. Few other editors need that ABI. |
-| C. Persistent service | Can hold captured queries, multiple contexts and source generations. Still cannot synchronously serve an event-loop callback for free. | Avoids repeated setup at the cost of protocol sessions, cancellation, crash recovery, backpressure and shared-state coordination. Warm preparation already takes fractions of a millisecond. | Service discovery, shutdown, socket/pipe permissions and client/server upgrades across OSes. No demonstrated workload requires this. |
-| D. Portable Lua with a small CLI host **(selected)** | Reuses the language, matcher closures, state transitions and adapter API. Run the same core conformance suite inside and outside Neovim. Subprocess JSON reaches other editors. | Direct in-process hot path. One child per cold CDB or terminal search. File locking and immutable objects suffice for independent callers. Errors can retain existing structured result semantics. | Requires a bundled LuaJIT runtime, LPeg/re and portable filesystem, JSON and hash services in release packages. Higher native packaging cost than distributing Lua text. Limits duplicated business logic during migration. |
-| E. Core library + CLI + optional service | Useful separation of entry point from library in Lua or Rust. Share validity checks and I/O contracts. | D already gains library + CLI. Add a persistent transport only if inter-process benchmarks on repeated real picker requests miss targets after batching. | Keep the package and protocol usable without any service. A future service would implement the same captured-query operations. |
+Cold database preparation and complete terminal searches can each run as
+one job. This keeps parsing off the editor thread during routine refreshes.
+A warm database request can usually return from metadata checks alone.
+See the [measurements](validation.md#cold-preparation-and-bulk-search) for
+separate cold, warm and bulk search timings.
 
-A new Rust implementation is defensible if the Lua packaging or memory measurements fail. Compare a native component against the same oracle before adopting it. A lightweight subprocess on another runtime may start much faster than Neovim; only candidate measurements can settle that.
+The original design considered Rust, native bindings and a persistent service.
+A separate implementation would need to reproduce path, glob and state
+semantics. Bindings require a native interface per host, while a service adds
+session and process management. Sharing Lua keeps synchronous editor callbacks
+and lets other editors use a versioned subprocess protocol. The trade-off is
+a runtime bundled for each supported platform.
 
 ## Core and host contracts
 
-- **Shared core** owns project identity from a supplied base/override, scope transitions, snapshot construction, membership and conservative directory pruning, state/config validation, build resolution, search plans, CDB preparation/cache and structured outcomes. Pass the configuration and root into operations. Use fixed request snapshots for concurrent jobs.
-- **Platform services** supply environment lookup, cwd, filesystem, directory enumeration, file identity, same-volume atomic replacement, locking, exclusive writes, JSON, SHA-256 and argv process launch. Use luv in the standalone runtime and the corresponding libuv service in Neovim. Keep error codes and filesystem semantics consistent. Supply LPeg/re with the grammar's character-range support and bit operations. The reference Neovim grammar explicitly consumes all three. Verify its licensing and differential behavior before sharing or porting it. Do not introduce a global fake `vim` table. [Grammar at the tested version](https://github.com/neovim/neovim/blob/v0.12.6/runtime/lua/vim/glob.lua)
-- **Neovim** resolves trusted Lua callbacks and local settings, chooses its global root, stores editor-local dirty sessions, and exposes `require("scoper")` and `:Scoper*`. It owns the captured viewer state, menus, completion, notifications, events, statusline, current clients and buffer attachments. Continue using in-process predicates for arbitrary paths. A portable read/mutate operation returns the new definition, outcome and revision information. The adapter updates local state once and emits the existing event.
-- **CLI** handles argument parsing, platform defaults, safe invocation of rg, streaming, exit codes and encoding. Commands for CDB preparation perform no compiler execution. Expose a prepared selection and the clangd flags it requires. Keep server lifecycle decisions with the editor that owns the client.
-- **Background jobs** carry an immutable scope snapshot, root identity, selected source path/generation and request identifier. This also accommodates unsaved editor-local edits. A worker derives private output paths internally. Return a validated immutable object and generation. Before applying an answer recheck current context, mode, resolved source and object identity. Timeout/cancel stops delivery, signals the child and its descendants and reaps them. Obsolete completed objects can still be valid for another caller.
-- **Search** uses an argv-based rg backend and one exact shared matcher. File search uses machine output with NUL separators. Grep uses rg JSON paths/submatches, including byte-valued fields. Where a prune cannot be proved safe for overlapping external roots or a glob dialect, enumerate candidates and apply the exact predicate. Keep tool defaults for ignore, binary and link traversal explicit by operation. Keep native editor fallbacks during migration. A missing rg yields a dependency diagnostic for standalone search. The rest of the CLI remains usable.
+| Task | Where to start |
+|---|---|
+| Load the plugin | [`plugin/scoper.lua`](../plugin/scoper.lua) registers commands. [`init.lua`](../lua/scoper/init.lua) implements the public API, applies configuration and initializes the project. |
+| Run a CLI command | [`cli/main.lua`](../cli/main.lua) loads packaged modules. [`command.lua`](../cli/command.lua) handles command dispatch and protocol output. [`project.lua`](../cli/project.lua) opens a session for the requested root. |
+| Access host services | The editor supplies [`host.lua`](../lua/scoper/host.lua) and [`platform.lua`](../lua/scoper/platform.lua). The executable substitutes [`cli/host.lua`](../cli/host.lua) and [`cli/platform.lua`](../cli/platform.lua) under the same module names. |
+| Change membership rules | [`scope.lua`](../lua/scoper/scope.lua) compiles a predicate for one definition and root. [`path.lua`](../lua/scoper/path.lua) resolves paths and handles platform comparisons. |
+| Change search behavior | Editor [pickers](../lua/scoper/pickers.lua) and [CLI search](../cli/search.lua) apply the captured predicate to candidate paths. The CLI uses NUL-delimited ripgrep file output and JSON grep events. |
+
+When adding a shared file, register it in `SHARED` in [`scripts/build.py`](../scripts/build.py)
+and rebuild the binary. Neovim sees source edits immediately in a fresh
+process. An existing executable still contains the previous sources.
+
+### A scope change
+
+[`state.lua`](../lua/scoper/state.lua) creates the editor’s instance of
+[`session.lua`](../lua/scoper/session.lua). A CLI invocation opens a separate
+session. They share saved state through [`store.lua`](../lua/scoper/store.lua).
+
+1. The session checks for another writer’s saved changes before a mutation.
+   It keeps unsaved local edits if persistence failed.
+2. The store acquires a per-project [lock](../lua/scoper/lock.lua), compares
+   the original contents with the current file and publishes the change
+   atomically. A conflicting edit leaves the other writer’s file intact.
+3. Neovim emits [`ScoperChanged`](neovim.md#events) on accepted changes.
+   Inspect `persistence.persisted` to tell whether the change reached disk.
+   A failed CLI save returns an error because the process cannot retain edits.
+4. Consumers capture a fresh matcher when the scope changes. A running
+   query keeps its original predicate. A restricted query with no usable
+   roots has zero candidates, so callers must avoid widening it to the root.
+
+## Configuration and state
+
+Settings apply in the following order. Later layers override earlier ones.
+Dictionary settings merge and lists replace earlier lists.
+
+1. Built-in defaults and the user `config.json` file’s `settings`.
+2. Neovim’s `setup()` options, for editor sessions.
+3. [`.scoper.json`](neovim.md#project-configuration) settings at the exact
+   project root, unless the editor disabled project configuration.
+4. User `config.json` overrides, followed in Neovim by
+   `project_config.overrides`.
+
+[`project_config.lua`](../lua/scoper/project_config.lua) validates portable
+settings. Trusted executable paths, compiler permissions and Lua callbacks
+stay local to the editor. A saved database selection overrides discovery.
+The CLI’s `scoper config show --json` reports its settings and config paths.
 
 ## Storage and migration
 
-Keep JSON. The existing strict v1 project document, seeds and state schema already distinguish objects and lists. TOML would add another parser, merge rules and migration for modest editing convenience. Use a versioned, strict user/project settings schema and preserve unknown fields when reading the compatible legacy state format. Handle Windows paths as strings throughout.
+Both hosts initially use Neovim’s per-project data layout. Projects use
+a hash of the normalized root, so opening a different directory can select
+different state. Check `scoper status --json` for `result.root` and
+`result.state_path`. `SCOPER_STATE_DIR` selects a custom store in both
+hosts. The CLI also accepts `--state-dir` for one invocation.
 
-| Layer | Proposed location and precedence |
-|---|---|
-| Portable user defaults | Linux/WSL `$XDG_CONFIG_HOME/scoper/config.json` (fallback `~/.config/scoper`), macOS `~/Library/Application Support/Scoper/config.json`, Windows `%APPDATA%/Scoper/config.json`. Built-ins first, user defaults next. |
-| Host/machine settings | Trusted adapter setup including existing host `local.lua/local.json`, then project settings from the exact configured root. Explicit personal overrides win after project settings. Standalone can store those overrides and absolute tool paths in its user config. Command flags win for that invocation. A saved explicit build retains its existing precedence over configured discovery. Project JSON cannot grant command or compiler trust. |
-| State | Linux `$XDG_STATE_HOME/scoper` (fallback `~/.local/state/scoper`), macOS Application Support/Scoper/state, Windows `%LOCALAPPDATA%/Scoper/state`. Use one authoritative project file per identity. Retain schema 1 through the first migration and use content versions for concurrency. |
-| Cache | Linux XDG cache, macOS Library/Caches/Scoper, Windows LocalAppData/Scoper/cache. Version the object layout and rebuild on demand. Temporary publication files are unique, exclusively opened siblings on the target volume. Keep only explicit private run directories for request metadata. |
+[`state_json.lua`](../lua/scoper/state_json.lua) preserves the original
+digits of large numeric IDs in unknown fields. Passing these through an
+ordinary Lua number can change their value. [Migration](../lua/scoper/migration.lua)
+uses the same codec to compare documents and detect divergent targets.
 
-**Cutover procedure.** Ship working dual-runtime readers before changing the default store. While older Neovim versions still write a project, configure the portable CLI and new adapters to use the same legacy data directory and exact lock/identity protocol. The core accepts an explicit directory and has no built-in dependency on Neovim's stdpath. Resolve the actual legacy path in the adapter or supply it on the CLI. Read both historical hash spellings and record ambiguities. Configure one storage mode per installation.
-
-1. `state migrate --from DIR --project-root ROOT --dry-run --json` reports the exact source, schema and identity, target existence, conflicts, root aliases and planned writes. Resolve roots explicitly; legacy hashed filenames alone cannot recover the original path.
-2. Close older writers for the cutover. Acquire compatible per-project locks in a fixed order, re-read/check source identity and verify target state. Reject unsupported schemas, invalid input, ambiguous origins or divergent targets without modifying either. Preserve unknown object fields and logical paths; convert only recognized schema elements. Import project seeds separately.
-3. Publish and read back the new document atomically. Record source/content identities and a per-project activation marker in private state. Readers must honor a committed marker only after the target verifies. Interrupted runs resume through the same plan. An identical imported target is a successful no-op. Preserve the old store and backup. New readers choose the single activated target, never continuously mirror two writable files.
-4. Roll back to the preserved legacy file only if the new state has not changed since cutover. Otherwise export a reconciled v1 copy under both locks after review. Older plugin versions do not understand activation markers; running them after cutover would resume writing their old store. Remain in shared legacy-directory mode until those installations can be upgraded. Do not migrate caches, live LSP processes, local Lua code or query-driver permissions.
-
-Use private directories, check descriptor identity when reading, validate shape/size and compare state content under a writer lock. Keep `busy`, `conflict`, unsupported schema and corrupt/unreadable inputs distinct. An editor may retain an applied dirty overlay after a save failure. A one-shot CLI must return a failed persistence result and exit nonzero because its overlay disappears. Reserve cleanup for explicitly unused cache objects; an older editor or clangd may hold any published object. Power-loss recovery and network-share locking require filesystem-specific validation.
+For a storage move, follow the [migration and rollback procedure](interface.md#state-migration).
+A marker in the original directory points to the active store. Keep that
+directory and continue using the original setting after migration.
+Rebuildable caches have separate locations in the editor and CLI.
 
 ## Database publication
 
-Pin the selection once per operation. Preserve root, search scope, selected build and integration mode as independent dimensions. Reuse unchanged canonical selected databases in place. Generate a distinct full copy for a custom basename and a filtered copy only when needed. Key cache entries by semantics version, root, mode, selection, ordered scope data and operation. Use idempotent directory creation, exclusive temporary output and atomic publication. Check the source identity around reading and validate before installing a reference. Serialize the advisory pointer update under a short per-key lock and recheck generation inside it. Also check freshness at delivery. A stale request cannot change current editor state.
+A selected build and an active scope are independent. Follow a request
+through these steps to locate a selection, filtering or refresh problem.
 
-For determinism, one viable writer streams validated retained JSON object slices in source order with fixed array delimiters. That preserves command text, response operands, extra fields, numeric values and duplicate TUs without relying on Lua table iteration order. Evaluate this against a canonical serializer for throughput and bounded memory. Use the entry directory solely to resolve the comparison path. Never rewrite compiler operands or expand a response file. For nonabsolute working directories, first characterize a real generator/consumer. Until there is an explicit coordinate system, propose a structured diagnostic and keep the original full database available under fallback policy. Apply the same rule to unmapped foreign-platform paths. Test these deliberate compatibility changes before cutover. [Clang format](https://clang.llvm.org/docs/JSONCompilationDatabase.html) · [clangd command semantics](https://clangd.llvm.org/design/compile-commands) · [Compiler driver trust](https://clangd.llvm.org/guides/system-headers)
+1. **Select the source.** [`database.resolve`](../lua/scoper/database.lua)
+   inspects paths without running a build. See [selection precedence](neovim.md#select-a-build).
+2. **Plan the job.** [`preparation.plan`](../lua/scoper/preparation.lua)
+   can reuse a complete `compile_commands.json` in place. A source with a
+   different basename needs a full copy when unrestricted. A restricted
+   filtered scope needs a filtered copy. A valid cache hit avoids parsing.
+3. **Choose a worker.** In Neovim, [`pipeline.lua`](../lua/scoper/pipeline.lua)
+   passes a captured job to the [companion or headless worker](neovim.md#standalone-companion-and-shared-state).
+   An explicit CLI `database prepare` runs the job directly.
+4. **Validate before filtering.** [`records.encode_file`](../lua/scoper/records.lua)
+   reads one command at a time and accumulates retained JSON for publication.
+   It checks standard fields directly and decodes more complex records.
+   Invalid rows fail preparation even if their files would be excluded.
+   [`cdb.classifier`](../lua/scoper/cdb.lua) resolves relative files against
+   each command’s directory for matching. Output keeps original operands,
+   number spellings, duplicate commands and source order.
+5. **Publish the result.** [`cdb.run`](../lua/scoper/cdb.lua) checks the
+   source generation and writes complete output under `objects/<digest>/`.
+   The digest identifies immutable content. A short lock protects the
+   metadata update. Other editors can keep using earlier objects.
+6. **Deliver to clangd.** The pipeline rechecks the project, scope, selection
+   and file identities before delivery. It tracks the last preparation and
+   last worker attempt separately. The [LSP adapter](../lua/scoper/lsp.lua)
+   decides whether a client needs a restart. Check
+   [preparation status](neovim.md#inspect-the-last-preparation) when debugging.
+
+See [current checks](validation.md#current-checks) for the worker, storage
+and search regression tests. The [reference behavior](reference-behavior.md)
+describes the pinned predecessor used for comparison.
