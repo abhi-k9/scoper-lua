@@ -91,16 +91,18 @@ describe("cross-scope compilation index", function()
 
   it("rejects source changes during indexed reads", function()
     assert.equals("built", filter("a").row_index)
-    local original = Records.canonical_row
+    local original, appended = Records.canonical_row, nil
     Records.canonical_row = function(...)
       Records.canonical_row = original
-      rows[1].command = "cc -g one.c"
-      save()
+      -- Windows may refuse a rename over an open handle. Append valid JSON
+      -- whitespace so the source size changes while the worker is reading.
+      appended = vim.fn.writefile({ " " }, cc, "a")
       return original(...)
     end
     local ok, result = pcall(filter, "b")
     Records.canonical_row = original
     assert.is_true(ok, result)
+    assert.equals(0, appended)
     assert.is_true(result.stale_source)
     assert.is_nil(result.dir)
     assert.equals("built", filter("b").row_index)
