@@ -19,6 +19,37 @@ Run `scoper help` for command syntax. Global `--project-root PATH` defaults to t
 | `completion bash\|zsh\|fish\|powershell` | Print shell completion definitions. |
 | `api --protocol 1` | Process one UTF-8 JSON request, up to 1 MiB, from standard input. |
 
+## Prepare a clangd database
+
+Run these commands from the project root. In this example, the build
+generator has already written `build/debug/compile_commands.json`.
+
+```sh
+scoper database list --json
+scoper database select build/debug
+scoper database prepare --json
+```
+
+Selection persists for the project across scope changes. Use
+`scoper database clear` to return to automatic discovery. With the default
+CLI mode, an enabled scope with includes or excludes produces a filtered
+copy. For an unrestricted scope, Scoper can reuse a complete
+`compile_commands.json` directly. A custom filename requires a copy under
+the name clangd expects.
+
+Inspect `result.source` for the original file, `result.directory` for the
+directory clangd should read and `result.argv` for the flags to apply.
+Filtered results also report `kept` and `total`. In `native` and `disabled`
+modes the directory is null and the argument list is empty.
+
+When the CLI reads records to produce a copy, each `directory` must be an
+absolute path native to the current platform. Relative `file` values resolve
+against that directory. A malformed record can fail the whole job even
+outside the active scope. On failure, check the diagnostic before choosing
+`--fallback`, which may expose the full database to clangd.
+
+## Machine protocol
+
 In JSON mode the executable writes an envelope with `protocol`, `ok` and either `result` or `error`. The API echoes an optional string `id`. API operation names join the command words with a dot, such as `scope.select` or `database.prepare`. Every request includes the absolute `project_root` and an `input` object. A persisted mutation can supply the opaque `if_version` at the top level. A concurrent publication or writer lock returns a structured failure. Retry by reading current state and reapplying the intended change.
 
 ```json

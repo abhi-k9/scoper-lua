@@ -4,7 +4,10 @@ Scoper limits file searches, grep results and clangd compilation databases to na
 
 ## Install
 
-The Neovim plugin requires Neovim 0.12 or newer. The supported release series are 0.12 and 0.13. The standalone CLI runs on its bundled Lua runtime.
+The plugin supports **Neovim 0.12.x and 0.13.x**. The minimum version is 0.12.0. The standalone CLI includes its own Lua runtime and runs without Neovim.
+
+- **Neovim only** — Follow the [lazy.nvim setup](docs/neovim.md#install-lazynvim). The plugin can prepare clangd databases in a headless Neovim process without installing the CLI.
+- **CLI or offline installation** — Use a release archive. The same archive provides the plugin and an optional database worker for Neovim.
 
 Download and unpack the archive for your platform from [GitHub Releases](https://github.com/abhi-k9/scoper-lua/releases). Add its `bin` directory to PATH. Each archive includes Scoper, ripgrep, the Neovim plugin, the Fresh picker, the pinned Luvi runtime and its notices. The Linux x86-64 archive requires glibc and also runs in glibc-based WSL distributions. macOS has separate arm64 and x86-64 archives. Windows uses the x64 ZIP.
 
@@ -19,7 +22,7 @@ On macOS, use `shasum -a 256 <archive>`. In PowerShell, use `Get-FileHash <archi
 
 ## Try a scope
 
-Run these commands from a project containing a `src` directory.
+Run these commands from the root of a project containing a `src` directory. Creating a scope also selects it. The example saves the selection for this project.
 
 ```sh
 scoper scope create render
@@ -31,7 +34,16 @@ scoper grep -F -e viewport
 scoper status --json
 ```
 
-Add the unpacked directory to Neovim’s runtime path or install `abhi-k9/scoper-lua` with your plugin manager. Open the same project root and run `:ScoperFind`. The default store is the per-project store used by Neovim. Existing installations can share an explicit directory through `SCOPER_STATE_DIR`. The [Neovim guide](docs/neovim.md) covers commands, pickers and clangd.
+Expect files under `src` with generated directories excluded. A grep with no matches exits with code 1. Run `scoper scope disable` to turn filtering off while keeping the saved scope.
+
+For an unpacked release, put these lines in your Neovim configuration and replace the path with the directory containing `lua/`, `plugin/` and `bin/`.
+
+```lua
+vim.opt.runtimepath:prepend("/absolute/path/to/scoper")
+require("scoper").setup()
+```
+
+Open Neovim at the same project root. Run `:ScoperShow` to confirm the active scope and `:ScoperFind` to search it. If the editor was already open, use `:ScoperReload` to read changes saved by the CLI. Both use the same project state by default. For a custom location, set [`SCOPER_STATE_DIR`](docs/interface.md#state-migration) in both environments.
 
 Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` directory shown by `fresh --cmd config paths`. With Scoper on the workspace PATH, restart Fresh and run **Scoper: Find File**. Choose a saved scope, filter its files by typing, and select a result to open it. The picker leaves the active scope and clangd configuration intact.
 
@@ -43,7 +55,7 @@ Run these commands from the root of a `scoper-lua` checkout with Git and a suppo
 nvim --headless --noplugin -u NONE -l tests/run.lua tests/path_spec.lua
 ```
 
-A passing run reports zero failures and errors. Omit `tests/path_spec.lua` to run the full editor suite.
+A passing run reports zero failures and errors. Omit `tests/path_spec.lua` to run the full editor suite. The runner isolates your Neovim configuration. It needs only this checkout and its test dependencies. See [testing](docs/neovim.md#testing) for Make targets and [validation](docs/validation.md#current-checks) for checks by area.
 
 To work on the standalone CLI or a module shared by both hosts, add Python 3.9+ and ripgrep (`rg`) to PATH. The first command downloads Luvi, the runtime that runs Lua outside Neovim, and checks its SHA-256 digest.
 
@@ -62,7 +74,11 @@ For a database change, run the cold-cache fixture. It checks the retained record
 python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
 ```
 
-Set `SCOPER_EXECUTABLE` to the absolute path of your freshly built CLI to exercise it as Neovim’s database worker in this fixture.
+To exercise the freshly built CLI as Neovim’s worker, set `SCOPER_EXECUTABLE` to its absolute path. For example, run this from the checkout in a POSIX shell.
+
+```sh
+SCOPER_EXECUTABLE="$PWD/scoper" nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
+```
 
 ## Where to start in the code
 
@@ -70,7 +86,8 @@ Neovim loads the shared modules from `lua/scoper/`. The standalone CLI runs thos
 
 | If you’re changing… | Follow this path |
 |---|---|
-| Cold database preparation | `cdb.run` supplies the scope predicate, checks source freshness and publishes the result. `records.encode_file` reads and validates the compilation records and returns the filtered JSON in source order. [Worker](lua/scoper/cdb.lua) · [Record reader](lua/scoper/records.lua) |
+| Database selection and caching | [`preparation.plan`](lua/scoper/preparation.lua) checks for a usable result or builds a job. In Neovim the [pipeline](lua/scoper/pipeline.lua) runs the job, checks for stale replies and reports worker status. The [clangd adapter](lua/scoper/lsp.lua) manages the client. |
+| Cold database preparation | [`cdb.run`](lua/scoper/cdb.lua) builds a matcher for filtered jobs and publishes the result. [`records.encode_file`](lua/scoper/records.lua) validates each record before scope matching and preserves the order of retained commands. |
 | Bulk file or grep results | Start with the output format in `cli/command.lua`. The search runner applies the scope to ripgrep’s output. It tries the compact-event parser for common grep records and uses the general decoder when the layout differs. [Command](cli/command.lua) · [Search runner](cli/search.lua) · [Event parser](cli/rg_json.lua) |
 | Large IDs in saved state | Both hosts read and write state through `state_json.lua`. The codec keeps the original digits for large numbers, and migration compares the encoded documents. The workflow test edits a 33-digit ID’s surrounding state through both hosts and checks the ID on disk. [State codec](lua/scoper/state_json.lua) · [Migration](lua/scoper/migration.lua) · [Regression test](validation/workflows.py) |
 
