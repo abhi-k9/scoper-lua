@@ -15,6 +15,7 @@ and validation scripts.
 | Worker publication | `python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3` | The three cold runs produce one digest. All six concurrent writers succeed. The fixture verifies retained rows and source hashes. |
 | CLI, search and shared state | `python validation/workflows.py ./scoper` | Check long and unterminated grep lines, saved scopes with extension fields, config export, migration conflicts, missing targets and concurrent database writes. |
 | Fresh picker | `node validation/fresh.mjs` with Node 22.18+ | Simulated editor events check early confirmation, workspace changes and the 200-result limit. Repeat the [picker walkthrough](../README.md#try-a-scope) in Fresh to check the editor integration. |
+| Cross-scope reuse | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/row_index_spec.lua` | Compare indexed bytes to a full filter. Exercise corrupt indexes, source replacement and validation policy changes. |
 | Editor integration | `make test` and `make check` | Run every spec, then Luacheck and StyLua. The [testing guide](neovim.md#testing) includes the direct Neovim command. |
 
 To check the companion, rebuild the CLI and set `SCOPER_EXECUTABLE` to its
@@ -32,6 +33,29 @@ architectures. Linux also tests 0.12.7, which backported a clangd
 working-directory change. Each job checks database publication with both
 the headless and CLI workers. The 0.13.0 jobs use the binaries from the
 verified offline archives.
+
+### Performance regression checks
+
+On Linux, build this checkout and a base checkout with the same Luvi binary.
+Keep ripgrep on PATH. Run from the new checkout.
+
+```sh
+python validation/performance.py ./scoper --base ../base/scoper --output performance.json
+```
+
+The Linux 0.13.0 job runs this comparison against the PR base. Each build
+gets a warmup and seven timed samples in alternating order on one runner.
+A fresh process and isolated cache measure cold preparation of 32,768
+commands, a switch to another scope, a warm hit, 16,384 membership checks
+and 2,048 grep results. Each trial verifies the rows, paths and counts.
+The matcher rate includes process startup and protocol encoding.
+
+A workload fails the comparison if its median increases by more than 40%
+and 10 ms, with at least five pairs slower by more than 25%. These initial
+thresholds allow for shared-runner variation. Runs without a PR base report
+the candidate alone. Find medians in the job summary and raw samples in the
+`performance-linux` artifact for 30 days. The same job also runs the Fresh
+prompt simulation.
 
 The measurements below are snapshots of the cited revisions. The historical
 reference results include behavior that later versions fixed.

@@ -29,10 +29,13 @@ scoper scope create render
 scoper include add src
 scoper exclude add '**/generated/**'
 scoper scope enable
+scoper scope explain src/generated/viewport.cpp
 scoper files
 scoper grep -F -e viewport
 scoper status --json
 ```
+
+The explanation should name `src` and `**/generated/**`. The path need not exist. In Neovim, run `:ScoperExplain` on the current buffer. If an older binary lacks `scope.explain` in `scoper version --json`, [build the CLI from this checkout](#build-and-test).
 
 Expect files under `src` with generated directories excluded. A grep with no matches exits with code 1. Run `scoper scope disable` to turn filtering off while keeping the saved scope.
 
@@ -44,6 +47,8 @@ require("scoper").setup()
 ```
 
 Open Neovim at the same project root. Run `:ScoperShow` to confirm the active scope and `:ScoperFind` to search it. If the editor was already open, use `:ScoperReload` to read changes saved by the CLI. Both use the same project state by default. For a custom location, set [`SCOPER_STATE_DIR`](docs/interface.md#state-migration) in both environments.
+
+If the two hosts disagree, run [`scoper doctor --json`](docs/interface.md#diagnose-state-problems) from the same root. It checks the original and migrated stores without changing them.
 
 Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` directory shown by `fresh --cmd config paths`. With Scoper on the workspace PATH, restart Fresh and run **Scoper: Find File**. Choose a saved scope, filter its files by typing, and select a result to open it. The picker leaves the active scope and clangd configuration intact.
 

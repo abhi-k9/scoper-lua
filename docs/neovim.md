@@ -87,6 +87,7 @@ three shapes:
 | `:ScoperExclude [glob]` | Add a deny pattern (e.g. `**/dist/**`); the whole argument is one glob. A glob `vim.glob` can't parse is refused with a warning. No args → prompt. |
 | `:ScoperRemoveExclude [glob]` | Remove a deny pattern. No args → multi-select picker of current excludes. |
 | `:ScoperClear` | Empty includes of active scope (excludes kept). |
+| `:ScoperExplain [path]` | Explain one scope decision. With no argument, inspect the current buffer. Relative paths use the project root. |
 | `:ScoperShow` | Panel: scope, project/revision, persistence and selected/effective database status. |
 
 ### Project configuration
@@ -245,6 +246,8 @@ Special cases:
 - Paths with spaces are supported. Picker paths remain literal; a backend that
   would expand a literal path into another location is refused.
 
+Use `require("scoper").explain(path)` for the [decision and rule names](interface.md#explain-a-path).
+This includes unsaved editor changes. The CLI normally uses saved state.
 For a single path use `require("scoper").is_in_scope(path)`. To classify many
 paths, capture `local matches = require("scoper").matcher()` once and call
 `matches(path)` for each row. Capture a new matcher after a
@@ -574,6 +577,7 @@ responsibility.
 | Data | Default Neovim location |
 |---|---|
 | Per-project state | `stdpath("data")/scoper/<hash>.json` |
+| Rebuildable row indexes | `stdpath("cache")/scoper/<hash>/.rows-<source-hash>` |
 | Prepared databases | `stdpath("cache")/scoper/<hash>/<scope>/<scope-hash>/objects/<digest>/compile_commands.json` |
 
 An explicit `SCOPER_STATE_DIR` or a [state migration](interface.md#state-migration)
@@ -724,11 +728,13 @@ Neovim selects a worker for background database jobs in this order.
 3. With neither setting, Scoper looks for the bundled `bin/scoper`
    (`bin/scoper.exe` on Windows), then for `scoper` on PATH.
 
-The selected executable must report protocol 1 and the `cdb.worker.v1`
-capability in `scoper version --json`. If the selected binary is missing or
+The selected executable must report protocol 1 and the `cdb.worker.v2`
+capability in `scoper version --json`. This ensures that both command forms
+are validated before reusing records. A new CLI still accepts v1 jobs. If the selected binary is missing or
 incompatible, Neovim uses its headless worker. Picker row matching always
 runs inside the editor.
 
+Run [`scoper doctor --json`](interface.md#diagnose-state-problems) to inspect the state paths and any migration markers.
 The CLI and plugin normally share project state. If they disagree, compare
 `scoper status --json` with `:lua vim.print(require("scoper").snapshot())`.
 Check the project root, active scope and enabled flag. Set the same absolute
