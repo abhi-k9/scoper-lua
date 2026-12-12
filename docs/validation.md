@@ -21,10 +21,17 @@ absolute path before repeating the database tests. For the headless worker,
 use a source checkout without a bundled executable, unset the variable and
 keep `scoper` off PATH. Use separate runs so each starts with a fresh editor.
 
-The [CI workflow](../.github/workflows/reference.yml) tests Neovim 0.12.0
-and 0.13.0 on Linux, Windows and both macOS architectures. Linux also tests
-0.12.7, which backported a clangd working-directory change. The nine jobs
-[passed on the cleanup merge](https://github.com/abhi-k9/scoper-lua/actions/runs/48903104721).
+The [CI workflow](../.github/workflows/reference.yml) runs on pull requests
+and pushes to `main` that touch the listed paths. Updating a PR cancels its
+older run. To test a feature branch before opening a PR, use **Run workflow**
+in GitHub Actions. Version tags still run the full matrix before release.
+
+CI tests Neovim 0.12.0 and 0.13.0 on Linux, Windows and both macOS
+architectures. Linux also tests 0.12.7, which backported a clangd
+working-directory change. Each job checks database publication with both
+the headless and CLI workers. The 0.13.0 jobs use the binaries from the
+verified offline archives.
+
 The measurements below are snapshots of the cited revisions. The historical
 reference results include behavior that later versions fixed.
 
