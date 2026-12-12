@@ -124,6 +124,16 @@ describe("Scoper state I/O recovery", function()
     assert.is_true(State.save())
   end)
 
+  it("keeps the last readable state when an edit contains invalid UTF-8", function()
+    State.add_paths("src")
+    local before = vim.fn.readfile(path, "b")
+    State.active_scope().include[2] = "bad-" .. string.char(255)
+    local ok, result = State.save()
+    assert.is_false(ok)
+    assert.matches("UTF%-8", result.error)
+    assert.same(before, vim.fn.readfile(path, "b"))
+  end)
+
   it("backs up a JSON prefix with a raw NUL and trailing bytes", function()
     State.add_paths("src")
     local corrupt = { '{"scopes":{"lost":{}}}\ntrailing' }

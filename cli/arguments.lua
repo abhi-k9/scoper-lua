@@ -44,6 +44,18 @@ local flags = {
   ["--overwrite"] = "overwrite",
   ["-F"] = "literal",
 }
+-- On a parse error a format flag can follow the offending argument.
+-- Skip option values, which may themselves be "--", "--json" or "--jsonl".
+function M.error_format(args)
+  local i = 1
+  while i <= #args do
+    local arg = args[i]
+    if arg == "--" then break end
+    if arg == "--json" or arg == "--jsonl" then return arg:sub(3) end
+    i = i + (values[arg] and 2 or 1)
+  end
+end
+
 function M.parse(args, fail)
   local options, input, words = {}, {}, {}
   local literal, i = false, 1

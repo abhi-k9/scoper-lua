@@ -26,9 +26,7 @@ local function strings(value, name)
   end
 end
 
-local function match(op, root, input)
-  object(input, "input", { snapshot = true, paths = op == "scope.match" })
-  local snapshot = input.snapshot
+local function validate_snapshot(snapshot)
   object(snapshot, "snapshot", { scope = true, enabled = true, definition = true })
   if type(snapshot.enabled) ~= "boolean" then fail("snapshot.enabled must be boolean") end
   if snapshot.scope ~= nil and type(snapshot.scope) ~= "string" then fail("invalid scope name") end
@@ -39,16 +37,18 @@ local function match(op, root, input)
   for _, pattern in ipairs(definition.exclude) do
     if not Path.valid_glob(pattern) then fail("invalid exclude: " .. pattern) end
   end
+end
+
+local function match(op, root, paths, definition, enabled)
   if op == "scope.match" then
-    strings(input.paths, "paths")
-    local matches = snapshot.enabled and Scope.compile(definition, root)
+    local matches = enabled and Scope.compile(definition, root)
     local results = {}
-    for i, path in ipairs(input.paths) do
+    for i, path in ipairs(paths) do
       results[i] = not matches or matches(path)
     end
     return { matches = results }
   end
-  local query = Scope.query(definition, root, snapshot.enabled)
+  local query = Scope.query(definition, root, enabled)
   return {
     restricted = query.restricted,
     roots = query.roots or Json.null,
@@ -149,14 +149,14 @@ local function execute(op, root, input, options)
     if not ok then fail(tostring(result), "migration_conflict", 3) end
     return result
   end
-  if (op == "scope.match" or op == "scope.query") and input.snapshot then
-    return match(op, root, input)
+  if input.snapshot then
+    validate_snapshot(input.snapshot)
+    return match(op, root, input.paths, input.snapshot.definition, input.snapshot.enabled)
   end
   local project = Project.open(root, options.state_dir)
   if op == "scope.match" or op == "scope.query" then
-    local snap = project.session.snapshot()
-    input.snapshot = { scope = snap.scope, enabled = snap.enabled, definition = snap.definition }
-    return match(op, root, input)
+    local state = project.session
+    return match(op, root, input.paths, state.active_scope(), state.is_enabled())
   end
   if op == "files" or op == "grep" then
     local format, records = options.format, {}
@@ -198,11 +198,13 @@ local function execute(op, root, input, options)
       elseif format == "jsonl" then
         encoded_row(Json.encode(row))
       else
+        local text = search.path(row.text)
+        if text:sub(-1) ~= "\n" then text = text .. "\n" end
         chunks[#chunks + 1] = ("%s:%d:%d:%s"):format(
           search.path(row.path),
           row.line,
           row.column,
-          search.path(row.text)
+          text
         )
       end
     end
@@ -224,14 +226,7 @@ end
 function M.run(args)
   local format, id
   local api = args[1] == "api"
-  if api then
-    format = "json"
-  else
-    for _, word in ipairs(args) do
-      if word == "--" then break end
-      if word == "--json" or word == "--jsonl" then format = word:sub(3) end
-    end
-  end
+  if api then format = "json" end
   local ok, result, status = pcall(function()
     if args[1] == "worker" and #args == 3 then
       local job = Json.decode(Host.read_bytes(args[2]))
@@ -268,8 +263,13 @@ function M.run(args)
     else
       if args[1] == "--help" then args[1] = "help" end
       op, input, options = Arguments.parse(args, fail)
+      format = options.format
+      if options.root then path_value(options.root, "--project-root") end
       root = Path.absolute(options.root or ".", Path.cwd())
-      if options.state_dir then options.state_dir = Path.absolute(options.state_dir, Path.cwd()) end
+      if options.state_dir then
+        path_value(options.state_dir, "--state-dir")
+        options.state_dir = Path.absolute(options.state_dir, Path.cwd())
+      end
     end
     if options.version ~= nil and type(options.version) ~= "string" then
       fail("if_version must be a string")
@@ -280,6 +280,7 @@ function M.run(args)
     if type(result) ~= "table" then
       result = { message = tostring(result), code = "io_error", status = 5 }
     end
+    format = format or Arguments.error_format(args)
     if format == "json" or format == "jsonl" then
       write(Json.encode({
         protocol = 1,

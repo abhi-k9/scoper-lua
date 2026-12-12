@@ -38,6 +38,10 @@ def exercise(executable, nvim):
             assert response["ok"] == (expected in (0, 1)), response
             return response.get("result", response.get("error"))
 
+        for option in ("--project-root", "--state-dir"):
+            assert invoke("status", option, "", expected=2)["code"] == "invalid_input"
+        assert invoke("grep", "-e", "--", expected=1)["count"] == 0
+        assert invoke("grep", "-e", "--json", "--invalid", machine=False, expected=2) == b""
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
@@ -46,6 +50,17 @@ def exercise(executable, nvim):
         assert invoke("scope", "create", "render")["persisted"]
         added = invoke("include", "add", "src", "src")
         assert [item["changed"] for item in added["items"]] == [True, False]
+        # Stored paths stay literal when an environment variable is later set.
+        variable = "SCOPER_WORKFLOW_LITERAL"
+        env.pop(variable, None)
+        invoke("include", "add", "$" + variable)
+        env[variable] = "src"
+        removed = invoke("include", "remove", "src", "src")
+        assert [item["changed"] for item in removed["items"]] == [True, False]
+        added = invoke("include", "add", "src")
+        assert added["count"] == 1 and added["items"][0]["changed"]
+        del env[variable]
+        invoke("include", "remove", "$" + variable)
         invoke("scope", "enable")
         assert invoke("scope", "toggle", "--if-version", info["version"], expected=3)["code"] == "state_conflict"
         assert invoke("scope", "toggle", expected=2)["code"] == "invalid_input"
@@ -81,6 +96,19 @@ def exercise(executable, nvim):
             assert decoded == unusual
             os.unlink(unusual)
 
+        # A record can span many pipe reads. Plain output needs its own
+        # delimiter when the final source line has none.
+        long_line, short_line = src / "long.cpp", src / "short.cpp"
+        long_line.write_bytes(b"x" * 524288 + b"needle")
+        short_line.write_bytes(b"needle")
+        rows = invoke("grep", "-F", "-e", "needle")["records"]
+        assert sorted(row["column"] for row in rows) == [1, 524289]
+        assert all(row["text"].endswith("needle") for row in rows)
+        plain = invoke("grep", "-F", "-e", "needle", machine=False)
+        assert len(plain.splitlines()) == 2 and plain.endswith(b"\n")
+        long_line.unlink()
+        short_line.unlink()
+
         # Batch overlapping roots while honoring an explicitly selected ignored file.
         (src / ".ignore").write_text("ignored.cpp\n", encoding="utf-8")
         (src / "ignored.cpp").write_text("hit twice: hit\n", encoding="utf-8")
@@ -103,6 +131,17 @@ def exercise(executable, nvim):
         before = state_path.read_bytes()
         cmd = ["state", "migrate", "--from", str(legacy), "--to", str(target)]
         assert invoke("scope", "show")["definition"]["foreign_id"] == tracking_id
+        assert invoke("scope", "match", "src/one.cpp", "outside.cpp")["matches"] == [True, False]
+        assert [Path(path) for path in invoke("scope", "query")["roots"]] == [src]
+        request = {"protocol": 1, "project_root": str(project), "op": "scope.query",
+                   "input": {"snapshot": {"enabled": True, "definition": state["scopes"]["render"]}}}
+        assert invoke("api", "--protocol", "1", stdin=json.dumps(request).encode(),
+                      expected=2)["code"] == "invalid_input"
+        exported = Path(invoke("config", "export")["path"])
+        definition = json.loads(exported.read_bytes())["scopes"]["render"]
+        assert definition == {"include": ["src"], "exclude": []}, definition
+        exported.unlink()
+        assert state_path.read_bytes() == before
         # Two integers can round to the same binary64. A pre-existing divergent
         # target must still be rejected, including when only an extension differs.
         target.mkdir()
@@ -116,6 +155,10 @@ def exercise(executable, nvim):
         assert invoke(*cmd, "--dry-run")["dry_run"] and not target.exists()
         migrated = Path(invoke(*cmd)["target"])
         assert json.loads(migrated.read_bytes())["extra"] == state["extra"]
+        reverse = ["state", "migrate", "--from", str(target), "--to", str(legacy)]
+        for args in (["--dry-run"], []):
+            assert invoke(*reverse, *args, expected=3)["code"] == "migration_conflict"
+        assert not Path(str(migrated) + ".migration.json").exists()
         assert invoke(*cmd)["action"] == "already_active"
         assert invoke(*cmd, "--rollback")["action"] == "rollback"
         assert state_path.read_bytes() == before
@@ -127,6 +170,23 @@ vim.opt.runtimepath:prepend(arg[1])
 require("scoper").setup({project={root=arg[2]}})
 local s=require("scoper.state")
 assert(s.active_name()=="render" and s.is_enabled())
+local path=s.store().path()
+local contents=vim.fn.readfile(path,"b")
+assert(vim.uv.fs_unlink(path))
+s.context()
+assert(s.store().error() and s.active_name()=="render")
+assert(not s.save())
+assert(not vim.uv.fs_stat(path))
+assert(vim.fn.writefile(contents,path,"b")==0)
+assert(s.reload({force=true,quiet=true}).persisted)
+-- A second activation after opening the editor must invalidate this writer.
+local marker=path..".migration.json"
+local next_marker={version=1,target=arg[2],source_digest="old",target_digest="new"}
+assert(vim.fn.writefile({vim.json.encode(next_marker)},marker)==0)
+local saved,outcome=s.save()
+assert(not saved and outcome.reason=="conflict")
+assert(vim.uv.fs_unlink(marker))
+assert(s.reload({force=true,quiet=true}).persisted)
 assert(s.add_excludes({"**/generated/**"})==1)
 assert(s.last_result().persisted)
 """, encoding="utf-8")

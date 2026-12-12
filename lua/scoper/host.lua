@@ -3,12 +3,26 @@
 -- opening project state. The standalone executable supplies its own host.
 if vim.fn.has("nvim-0.12") == 0 then error("Scoper requires Neovim 0.12 or newer", 0) end
 
+-- vim.json accepts malformed UTF-8. Use the standalone decoder's byte
+-- grammar so both hosts agree on documents they can read.
+local utf8 = require("scoper.json_tokens")(vim.lpeg).utf8
+local function valid_utf8(text)
+  return utf8:match(text) ~= nil
+end
+
 local M = {
   null = vim.NIL,
   lpeg = vim.lpeg,
   uv = vim.uv,
   copy = vim.deepcopy,
-  json = vim.json,
+  json = {
+    encode = vim.json.encode,
+    valid_utf8 = valid_utf8,
+    decode = function(text)
+      assert(valid_utf8(text), "invalid UTF-8")
+      return vim.json.decode(text)
+    end,
+  },
   is_list = vim.islist,
   levels = vim.log.levels,
   object = vim.empty_dict,
@@ -22,7 +36,9 @@ local M = {
 }
 M.portable_dir = require("scoper.locations")
 function M.state_dir()
-  return vim.env.SCOPER_STATE_DIR or (vim.fn.stdpath("data") .. "/scoper")
+  local override = vim.env.SCOPER_STATE_DIR
+  if override and override ~= "" then return override end
+  return vim.fn.stdpath("data") .. "/scoper"
 end
 function M.read_bytes(path)
   local lines = vim.fn.readfile(path, "b")

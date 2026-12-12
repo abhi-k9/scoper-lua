@@ -19,6 +19,7 @@ end
 local function read_marker(store)
   local data = regular(marker(store))
   if not data then return nil end
+  assert(not data:find("\0", 1, true), "invalid state migration marker")
   local value = Host.json.decode(data)
   if value.version == 1 and value.active == false and type(value.generation) == "string" then
     return nil, data
@@ -26,6 +27,7 @@ local function read_marker(store)
   assert(
     value.version == 1
       and type(value.target) == "string"
+      and not value.target:find("%z")
       and Path.is_absolute(value.target)
       and type(value.source_digest) == "string"
       and type(value.target_digest) == "string",
@@ -48,7 +50,8 @@ local function validate(bytes)
   assert(type(doc.active) == "string" and doc.scopes[doc.active], "invalid active scope")
   assert(type(doc.enabled) == "boolean", "invalid enabled flag")
   assert(
-    doc.database_path == nil or type(doc.database_path) == "string",
+    doc.database_path == nil
+      or (type(doc.database_path) == "string" and not doc.database_path:find("%z")),
     "invalid database selection"
   )
   for name, scope in pairs(doc.scopes) do
@@ -80,12 +83,11 @@ function M.open(Store, root, fresh, directory)
   local ok, target, stamp = pcall(function()
     local active, marker_bytes = read_marker(origin)
     if not active then return origin, marker_bytes end
-    local current = Store.new(root, fresh, active.target)
-    local source = assert(regular(current.path()), "activated state is missing")
-    validate(source)
+    local current = Store.new(root, fresh, active.target, { validate_active = validate })
+    assert(not read_marker(current), "migration target has its own active migration")
     return current, marker_bytes
   end)
-  if not ok then return Store.new(root, fresh, directory, tostring(target)) end
+  if not ok then return Store.new(root, fresh, directory, { unavailable = tostring(target) }) end
   target.activation = stamp or ""
   local save = target.save
   local function unchanged()
@@ -98,7 +100,11 @@ function M.open(Store, root, fresh, directory)
       if not unchanged() then
         return false, "state migration changed; reload before saving", "conflict"
       end
-      return save(state)
+      -- The target can itself have been migrated after this session opened.
+      -- Recheck under its writer lock before publishing to a superseded file.
+      return save(state, function()
+        return not read_marker(target)
+      end)
     end)
     if not lock_ok then return false, tostring(saved), "busy" end
     return saved, err, reason
@@ -124,6 +130,9 @@ function M.run(root, from, dest, dry_run, rollback)
       not activation or Path.key(activation.target) == Path.key(dest),
       "a different target is active"
     )
+    if not rollback then
+      assert(not read_marker(target), "migration target has its own active migration")
+    end
     local old = regular(origin.path())
     local source = origin.path()
     if origin.legacy_path ~= source then

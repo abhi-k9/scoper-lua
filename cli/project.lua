@@ -2,7 +2,6 @@ local Host = require("cli.host")
 local Json = require("cli.json")
 local Path = require("scoper.path")
 local Project = require("scoper.project_config")
-local Scope = require("scoper.scope")
 local M = {}
 function M.fail(message, code, status)
   error({ message = message, code = code or "invalid_input", status = status or 2 }, 0)
@@ -179,14 +178,7 @@ function M.run(project, op, input, expected)
     }
   end
   if op == "config.export" then
-    local doc = {
-      version = 1,
-      active = state.active_name(),
-      scopes = state.state.scopes,
-      enabled = state.is_enabled(),
-      settings = project.doc.settings,
-    }
-    local ok, err = Project.export(project.root, doc, input.overwrite)
+    local ok, err = Project.export_session(state, project.doc.settings, input.overwrite)
     if not ok then M.fail(tostring(err), "export_failed", 5) end
     return { path = Project.path(project.root) }
   end
@@ -208,7 +200,17 @@ function M.run(project, op, input, expected)
         end
       end
     end
-    local prev = state.snapshot()
+    -- Only bulk edits report per-operand changes. Capture membership before
+    -- the edit without copying the entire scope and its extension fields.
+    local kind = input.paths and op:match("^[^.]+")
+    local seen = {}
+    if kind then
+      for _, path in ipairs(state.active_scope()[kind]) do
+        -- Stored names are literal, even if an environment variable now exists.
+        local key = kind == "include" and Path.fold(Path.absolute(path, project.root)) or path
+        seen[key] = true
+      end
+    end
     local first, second = state[methods[op]](arg)
     local result = state.last_result()
     if not result.persisted then
@@ -222,19 +224,12 @@ function M.run(project, op, input, expected)
     if type(first) == "number" then
       result.count = first
       if type(second) == "table" and Json.is_list(second) then result.missing = second end
-      local kind = op:match("^[^.]+")
-      local seen, items = {}, {}
-      local function key(path)
-        return kind == "include"
+      local items = {}
+      local adding = op:match("%.add$") ~= nil
+      for _, path in ipairs(arg) do
+        local k = kind == "include"
             and Path.fold(Path.absolute(path, project.root, { expand_env = true }))
           or path
-      end
-      for _, path in ipairs(prev.definition[kind]) do
-        seen[key(path)] = true
-      end
-      for _, path in ipairs(arg or {}) do
-        local k = key(path)
-        local adding = op:match("%.add$") ~= nil
         items[#items + 1] = { path = path, changed = (seen[k] == true) ~= adding }
         seen[k] = adding
       end

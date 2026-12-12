@@ -18,13 +18,15 @@ function M.dirname(path)
   return Path.absolute("..", path)
 end
 function M.state_dir()
+  local override = os.getenv("SCOPER_STATE_DIR")
+  if override and override ~= "" then return override end
   local home = assert(uv.os_homedir())
   local app = os.getenv("NVIM_APPNAME") or "nvim"
   local default = (os.getenv("XDG_DATA_HOME") or home .. "/.local/share") .. "/" .. app
   if Path.is_windows then
     default = (os.getenv("XDG_DATA_HOME") or os.getenv("LOCALAPPDATA")) .. "/" .. app .. "-data"
   end
-  return os.getenv("SCOPER_STATE_DIR") or default .. "/scoper"
+  return default .. "/scoper"
 end
 M.portable_dir = require("scoper.locations")
 function M.read_bytes(path)
