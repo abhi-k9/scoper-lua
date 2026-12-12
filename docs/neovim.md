@@ -651,7 +651,8 @@ See [conflict recovery](#multiple-scopes-per-project) if a save fails.
 Run tests from the root of a `scoper-lua` checkout with Git and Neovim
 on PATH. The runner loads the checkout and a pinned copy of
 [Plenary](https://github.com/abhi-k9/plenary.nvim). It isolates the editor
-configuration and runs each spec file in a separate process. The first run
+configuration, clears inherited `SCOPER_STATE_DIR` and uses a temporary data
+directory for each run. Each spec file runs in a separate process. The first run
 needs network access to fetch Plenary. Further runs reuse the test cache.
 
 ```sh
@@ -669,7 +670,7 @@ Cargo available, install them with `luarocks install luacheck` and
 | Make target | Effect |
 |---|---|
 | `make test` | Run the full editor suite. |
-| `make lint` | Run Luacheck on `lua/`, `plugin/` and `tests/`. |
+| `make lint` | Run Luacheck on `lua/`, `plugin/`, `cli/` and `tests/`. |
 | `make fmt-check` | Check formatting with StyLua. |
 | `make check` | Run both static checks. |
 | `make format` | Reformat the Lua files in place. |

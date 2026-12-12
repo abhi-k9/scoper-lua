@@ -13,7 +13,8 @@ and validation scripts.
 | Path matching and scope queries | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/scope_query_spec.lua` | Overlapping roots, excludes and missing paths preserve the expected membership. |
 | Database records and cache hits | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua` | Relative files use the command directory. Invalid records preserve prior output. A warm hit retains the previous worker status. |
 | Worker publication | `python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3` | The three cold runs produce one digest. All six concurrent writers succeed. The fixture verifies retained rows and source hashes. |
-| CLI, search and shared state | `python validation/workflows.py ./scoper` | The rebuilt CLI and Neovim agree on saved scopes, search results, migration, large IDs and database output. |
+| CLI, search and shared state | `python validation/workflows.py ./scoper` | Check long and unterminated grep lines, saved scopes with extension fields, config export, migration conflicts, missing targets and concurrent database writes. |
+| Fresh picker | `node validation/fresh.mjs` with Node 22.18+ | Simulated editor events check early confirmation, workspace changes and the 200-result limit. Repeat the [picker walkthrough](../README.md#try-a-scope) in Fresh to check the editor integration. |
 | Editor integration | `make test` and `make check` | Run every spec, then Luacheck and StyLua. The [testing guide](neovim.md#testing) includes the direct Neovim command. |
 
 To check the companion, rebuild the CLI and set `SCOPER_EXECUTABLE` to its
