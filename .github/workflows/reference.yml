@@ -2,11 +2,29 @@ name: Scoper reference behavior
 on:
   workflow_dispatch:
   push:
-    branches: ['**']
+    # Pull requests already test the proposed merge on each update.
+    branches: [main]
     tags: ['v*']
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'adapters/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: &ci-paths
+      - 'lua/**'
+      - 'plugin/**'
+      - 'cli/**'
+      - 'scripts/**'
+      - 'adapters/**'
+      - 'licenses/**'
+      - LICENSE
+      - 'tests/**'
+      - 'validation/**'
+      - '.github/workflows/reference.yml'
   pull_request:
-    paths: ['lua/**', 'plugin/**', 'cli/**', 'scripts/**', 'adapters/**', 'licenses/**', 'LICENSE', 'tests/**', 'validation/**', '.github/workflows/reference.yml']
+    paths: *ci-paths
+
+# Supersede older revisions of the same PR. Give every other run its own group
+# so a new commit cannot interrupt a release or a manual validation.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 jobs:
@@ -35,6 +53,7 @@ jobs:
           repository: abhi-k9/nvim-config
           ref: f08e94ad5bdea6c0bf70db1ff043f2c440eb9b32
           path: reference
+          sparse-checkout: scoper.nvim
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         if: matrix.neovim == 'v0.12.0'
@@ -64,17 +83,41 @@ jobs:
         with:
           neovim: true
           version: ${{ matrix.neovim }}
-      - name: Install the checksum-pinned ripgrep for native tests
+      - name: Prepare CLI and ripgrep, verifying offline packages on 0.13
+        id: tools
         shell: python
+        env:
+          NEOVIM: ${{ matrix.neovim }}
         run: |
           import os
+          import shutil
           from pathlib import Path
           import subprocess
           import sys
-          tools = Path(os.environ["RUNNER_TEMP"]) / "scoper-tools"
-          subprocess.run([sys.executable, "scripts/ripgrep.py", tools], check=True)
+
+          def run(*args):
+              subprocess.run([sys.executable, *args], check=True)
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          tools = temp / "scoper-tools"
+          suffix = ".exe" if os.name == "nt" else ""
+          luvi = temp / ("luvi" + suffix)
+          cli = temp / ("scoper" + suffix)
+          run("validation/runtime.py", luvi)
+          if os.environ["NEOVIM"] == "v0.13.0":
+              # The offline build already compiles the CLI and verifies ripgrep.
+              run("scripts/package.py", "--luvi", luvi, "--output", "dist")
+              archive, = Path("dist").glob("scoper-*")
+              shutil.unpack_archive(archive, tools)
+              # Only rg goes on PATH. The first editor pass must use headless Neovim.
+              (tools / "bin" / cli.name).replace(cli)
+          else:
+              run("scripts/ripgrep.py", tools)
+              run("scripts/build.py", "--luvi", luvi, "--output", cli)
           with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as path:
               print(tools / "bin", file=path)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"cli={cli}", file=output)
       # The reference specs compare tempname() and getcwd() spellings. macOS
       # aliases /var to /private/var; use the same spelling for these fixtures.
       - name: Use physical temporary directory for the reference fixtures
@@ -101,33 +144,25 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: python validation/baseline.py reference --units 128 --runs 3 --pairs 3
-      - name: Run the extracted plugin suite
+      - name: Run the plugin suite with the headless worker
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
         run: nvim --headless --noplugin -u NONE -l tests/run.lua
-      - name: Require deterministic publication from the extracted plugin
-        run: python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
-      - name: Build and exercise the standalone executable
+      - name: Check deterministic publication with the headless worker
+        run: &strict-publication python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
+      - name: Test the standalone CLI and companion worker
         env:
           XDG_CACHE_HOME: ${{ runner.temp }}/scoper-reference-cache
+          SCOPER_EXECUTABLE: ${{ steps.tools.outputs.cli }}
         shell: bash
         run: |
-          suffix=""
-          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
-          python validation/runtime.py "$RUNNER_TEMP/luvi$suffix"
-          python scripts/build.py --luvi "$RUNNER_TEMP/luvi$suffix" --output "$RUNNER_TEMP/scoper$suffix"
-          python validation/portable.py "$RUNNER_TEMP/scoper$suffix" reference
-          python validation/workflows.py "$RUNNER_TEMP/scoper$suffix"
-          export SCOPER_EXECUTABLE="$(python -c 'import pathlib,sys; print(pathlib.Path(sys.argv[1]).resolve())' "$RUNNER_TEMP/scoper$suffix")"
+          python validation/portable.py "$SCOPER_EXECUTABLE" reference
+          python validation/workflows.py "$SCOPER_EXECUTABLE"
           nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
-          python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3
-      - name: Verify offline installation and byte-identical rebuild
-        if: matrix.neovim == 'v0.13.0'
-        shell: bash
-        run: |
-          suffix=""
-          if [[ "$RUNNER_OS" == Windows ]]; then suffix=".exe"; fi
-          python scripts/package.py --luvi "$RUNNER_TEMP/luvi$suffix" --output dist
+      - name: Check deterministic publication with the companion worker
+        env:
+          SCOPER_EXECUTABLE: ${{ steps.tools.outputs.cli }}
+        run: *strict-publication
       - name: Stage native release archive
         if: startsWith(github.ref, 'refs/tags/v') && matrix.neovim == 'v0.13.0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
