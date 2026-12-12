@@ -49,6 +49,26 @@ describe("shared scope query plans", function()
     end
   )
 
+  it("shares one bracket resolution between the matcher and search roots", function()
+    local prefix = root .. "/external[ab]"
+    vim.fn.mkdir(prefix .. "/lib", "p")
+    local stat, calls = vim.uv.fs_stat, 0
+    vim.uv.fs_stat = function(path, ...)
+      if path == prefix then
+        calls = calls + 1
+        if calls > 1 then return nil end
+      end
+      return stat(path, ...)
+    end
+    local ok, query = pcall(Scope.query, { include = { prefix .. "/lib/*.c" } }, root, true)
+    vim.uv.fs_stat = stat
+    assert.is_true(ok, query)
+    assert.equals(1, calls)
+    assert.same({ prefix .. "/lib" }, query.roots)
+    assert.is_true(query.matches(prefix .. "/lib/main.c"))
+    assert.is_false(query.matches(root .. "/externala/lib/main.c"))
+  end)
+
   it("applies basename exclusions to an individually included external file", function()
     local file = root .. "/outside/lib/skip.c"
     vim.fn.writefile({}, file)
