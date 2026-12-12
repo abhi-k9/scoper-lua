@@ -94,14 +94,13 @@ function M.open(Store, root, fresh, directory)
   end
   target.save = function(state)
     if target == origin then return save(state, unchanged) end
-    local ok, saved, err, reason = pcall(locked, origin, function()
-      local _, current = read_marker(origin)
-      if current ~= stamp then
+    local lock_ok, saved, err, reason = pcall(locked, origin, function()
+      if not unchanged() then
         return false, "state migration changed; reload before saving", "conflict"
       end
       return save(state)
     end)
-    if not ok then return false, tostring(saved), "busy" end
+    if not lock_ok then return false, tostring(saved), "busy" end
     return saved, err, reason
   end
   return target

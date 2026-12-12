@@ -2,6 +2,7 @@ local Scoper = require("scoper")
 local State = require("scoper.state")
 local LSP = require("scoper.lsp")
 local Path = require("scoper.path")
+local Pipeline = require("scoper.pipeline")
 
 describe("Scoper compilation integration policy", function()
   local root, data, cache, previous, env, config, lsp_config, saved, notes
@@ -22,7 +23,7 @@ describe("Scoper compilation integration policy", function()
       filter = LSP._filter_async,
       reload = LSP.reload_clangd,
       reattach = LSP._reattach,
-      worker_cmd = LSP._worker_cmd,
+      worker_cmd = Pipeline._worker_cmd,
       run = require("scoper.cdb").run,
       system = vim.system,
       client = vim.lsp.get_client_by_id,
@@ -56,7 +57,7 @@ describe("Scoper compilation integration policy", function()
     LSP._filter_async, LSP.reload_clangd, LSP._reattach = saved.filter, saved.reload, saved.reattach
     vim.fn.executable, vim.lsp.rpc.start = saved.executable, saved.start
     vim.lsp.get_clients, vim.notify = saved.clients, saved.notify
-    LSP._worker_cmd, require("scoper.cdb").run = saved.worker_cmd, saved.run
+    Pipeline._worker_cmd, require("scoper.cdb").run = saved.worker_cmd, saved.run
     vim.system = saved.system
     vim.lsp.get_client_by_id, LSP._timing = saved.client, saved.timing
     vim.lsp.config.clangd = lsp_config
@@ -477,8 +478,7 @@ describe("Scoper compilation integration policy", function()
         if i == 1 then State.set_database(alternate) end
       end)
     end
-    local pipeline = require("scoper.pipeline")
-    local context, selection = pipeline.context_key()
+    local context, selection = Pipeline.context_key()
     assert.equals(1, #pending)
     pending[1](nil, "selected", false, false, nil, selection, context)
     assert.equals("--compile-commands-dir=" .. root, attached[1])
@@ -516,7 +516,7 @@ describe("Scoper compilation integration policy", function()
       runs = runs + 1
       error("must not filter in editor")
     end
-    LSP._worker_cmd = function()
+    Pipeline._worker_cmd = function()
       return { "scoper-nonexistent-worker" }
     end
     LSP.prepare(function(dir, info)

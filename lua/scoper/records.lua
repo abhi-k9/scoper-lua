@@ -84,15 +84,35 @@ end
 local standard_keys = { "arguments", "command", "directory", "file", "output" }
 local function standard_json(entry)
   local parts = {}
-  for _, field in ipairs(standard_keys) do
-    if entry[field] then parts[#parts + 1] = '"' .. field .. '":' .. entry[field] end
+  for _, name in ipairs(standard_keys) do
+    if entry[name] then parts[#parts + 1] = '"' .. name .. '":' .. entry[name] end
   end
   return "{" .. table.concat(parts, ",") .. "}"
 end
 
+local function string_list(values)
+  if not Host.is_list(values) then return false end
+  for _, value in ipairs(values) do
+    if type(value) ~= "string" then return false end
+  end
+  return true
+end
+
+-- The fast path checks field types in the grammar. Apply the same rules to
+-- decoded records with extension fields or escaped keys, before scope matching.
+local function invalid_entry(e, i)
+  if type(e) ~= "table" or Host.is_list(e) then return ("entry %d is not an object"):format(i) end
+  if type(e.file) ~= "string" or type(e.directory) ~= "string" then
+    return ("entry %d has no file or directory"):format(i)
+  end
+  if type(e.command) ~= "string" and not string_list(e.arguments) then
+    return ("entry %d has neither a command nor a list of arguments"):format(i)
+  end
+end
+
 local M = {}
 local CHUNK = 256 * 1024
-function M.encode_file(path, classify, require_native, invalid)
+function M.encode_file(path, classify, require_native)
   local fd, err = Host.uv.fs_open(path, "r", 0)
   if not fd then return nil, err end
   local function read()
@@ -138,7 +158,7 @@ function M.encode_file(path, classify, require_native, invalid)
           raw = data:sub(pos, limit - 1)
           assert(not raw:find("\0", 1, true), "raw NUL in compilation record")
           entry = Host.json.decode(raw)
-          local bad = invalid(entry, total)
+          local bad = invalid_entry(entry, total)
           if bad then error(bad, 0) end
         end
         if require_native then

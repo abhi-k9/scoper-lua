@@ -12,6 +12,7 @@ local Files = dofile("tests/fixtures/files.lua")
 local lsp = require("scoper.lsp")
 local State = require("scoper.state")
 local Path = require("scoper.path")
+local Pipeline = require("scoper.pipeline")
 
 -- A throwaway project with build/compile_commands.json (src/a.c, lib/b.c)
 -- as the global cwd and loaded state, and stdpath("data") / ("cache") in
@@ -158,76 +159,6 @@ describe("scoper.lsp._reattach", function()
   end)
 end)
 
-describe("scoper.lsp._filter_entries", function()
-  local orig_matcher
-
-  before_each(function()
-    orig_matcher = State.matcher
-  end)
-
-  after_each(function()
-    State.matcher = orig_matcher
-  end)
-
-  -- Replaces the scope with `accept` (default: everything) and returns the
-  -- list of paths it gets asked about.
-  local function stub_scope(accept)
-    local seen = {}
-    State.matcher = function()
-      return function(file)
-        table.insert(seen, file)
-        return accept == nil or accept(file)
-      end
-    end
-    return seen
-  end
-
-  it("resolves a relative file against the entry's directory, not cwd", function()
-    local seen = stub_scope()
-    lsp._filter_entries({ { file = "main.cpp", directory = "/proj/src" } }, "/somewhere/else")
-    assert.are.same({ "/proj/src/main.cpp" }, seen)
-  end)
-
-  it("passes an absolute file through unchanged", function()
-    local seen = stub_scope()
-    lsp._filter_entries({ { file = "/abs/x.cpp", directory = "/proj/src" } }, "/cwd")
-    assert.are.same({ "/abs/x.cpp" }, seen)
-  end)
-
-  it("keeps only the entries the scope accepts", function()
-    stub_scope(function(file)
-      return file == "/keep.cpp"
-    end)
-    local kept = lsp._filter_entries({
-      { file = "/keep.cpp", directory = "/d" },
-      { file = "/drop.cpp", directory = "/d" },
-    }, "/cwd")
-    assert.are.equal(1, #kept)
-    assert.are.equal("/keep.cpp", kept[1].file)
-  end)
-
-  it("skips entries that have no file field", function()
-    stub_scope()
-    local kept = lsp._filter_entries({
-      { directory = "/d" },
-      { file = "/x.cpp", directory = "/d" },
-    }, "/cwd")
-    assert.are.equal(1, #kept)
-  end)
-
-  it("prepares the scope once per pass, not once per entry", function()
-    local calls = 0
-    State.matcher = function()
-      calls = calls + 1
-      return function()
-        return true
-      end
-    end
-    lsp._filter_entries({ { file = "/a.c" }, { file = "/b.c" }, { file = "/c.c" } }, "/cwd")
-    assert.equals(1, calls)
-  end)
-end)
-
 describe("scoper.lsp filtered compile_commands", function()
   local p
 
@@ -239,6 +170,73 @@ describe("scoper.lsp filtered compile_commands", function()
 
   after_each(function()
     teardown_project(p)
+  end)
+
+  -- Exercise the same record reader and scope predicate as a cold worker.
+  -- Only src/ is selected and the editor's cwd is the project root.
+  local function prepare(entries)
+    vim.fn.writefile({ vim.json.encode(entries) }, p.cc)
+    return lsp.write_filtered_compile_commands()
+  end
+
+  it("resolves each relative file against its own command directory", function()
+    local src, lib = p.entry("main.cpp"), p.entry("main.cpp")
+    src.file, lib.file = "main.cpp", "main.cpp"
+    src.directory, lib.directory = p.root .. "/src", p.root .. "/lib"
+    local dir = assert(prepare({ src, lib, src }))
+    assert.same({ src, src }, read_json(dir .. "/compile_commands.json"))
+  end)
+
+  it("keeps absolute paths and the order of matching commands", function()
+    local a, b = p.entry("src/a.c"), p.entry("src/b.c")
+    local dir = assert(prepare({ b, p.entry("lib/drop.c"), a }))
+    assert.same({ b, a }, read_json(dir .. "/compile_commands.json"))
+  end)
+
+  it("compiles one scope predicate for the entire database", function()
+    local scope = require("scoper.scope")
+    local compile, calls = scope.compile, 0
+    scope.compile = function(...)
+      calls = calls + 1
+      return compile(...)
+    end
+    local ok, dir, info = pcall(lsp.write_filtered_compile_commands)
+    scope.compile = compile
+    assert.is_true(ok, dir)
+    assert.is_truthy(dir, info)
+    assert.equals(1, calls)
+  end)
+
+  it("accepts empty databases and both command and arguments records", function()
+    local empty = assert(prepare({}))
+    assert.same({}, read_json(empty .. "/compile_commands.json"))
+    local a, b = p.entry("src/a.c"), p.entry("src/b.c")
+    b.command, b.arguments = nil, { "cc", "-c", b.file }
+    local dir = assert(prepare({ a, b }))
+    assert.same({ a, b }, read_json(dir .. "/compile_commands.json"))
+  end)
+
+  it("rejects invalid database and record shapes with a specific reason", function()
+    local function rejects(entries, reason)
+      local dir, info = prepare(entries)
+      assert.is_nil(dir)
+      assert.matches(reason, info)
+    end
+    rejects({ oops = 1 }, "the top level is not a list")
+    rejects({ "wrong" }, "entry 1 is not an object")
+    rejects({ { file = "a.c", command = "cc" } }, "entry 1 has no file or directory")
+    rejects({ { directory = p.root, command = "cc" } }, "entry 1 has no file or directory")
+    rejects({ { file = "a.c", directory = p.root } }, "entry 1 has neither a command nor a list")
+  end)
+
+  it("rejects invalid arguments outside the scope and preserves the last good output", function()
+    local good, bad = p.entry("src/a.c"), p.entry("lib/b.c")
+    local previous = assert(prepare({ good }))
+    bad.command, bad.arguments = nil, { "cc", 1 }
+    local dir, info = prepare({ good, bad })
+    assert.is_nil(dir)
+    assert.matches("entry 2 has neither a command nor a list of arguments", info)
+    assert.same({ good }, read_json(previous .. "/compile_commands.json"))
   end)
 
   it("publishes a stable digest independent of JSON object key order", function()
@@ -664,60 +662,49 @@ describe("scoper.lsp filtered compile_commands", function()
 
   it("skips synchronous fallback if the failed worker belongs to an old scope", function()
     local cdb = require("scoper.cdb")
-    local original_run, original_cmd = cdb.run, lsp._worker_cmd
+    local original_run, original_cmd = cdb.run, Pipeline._worker_cmd
     local runs = 0
     cdb.run = function(...)
       runs = runs + 1
       return original_run(...)
     end
-    lsp._worker_cmd = function()
+    Pipeline._worker_cmd = function()
       return { vim.v.progpath, "--clean", "--headless", "+cquit 1" }
     end
     local ok, dir, _, _, _, obsolete = pcall(filter_async, function()
       State.add_paths({ "lib" })
     end)
-    cdb.run, lsp._worker_cmd = original_run, original_cmd
+    cdb.run, Pipeline._worker_cmd = original_run, original_cmd
     assert.is_true(ok, tostring(dir))
     assert.is_true(obsolete)
     assert.equals(0, runs)
   end)
 
-  it("answers a cache hit right away", function()
-    lsp.write_filtered_compile_commands()
+  it("answers a cache hit immediately and preserves the last worker outcome", function()
+    assert(filter_async())
+    local status = lsp.status()
+    assert.equals("ok", status.worker.outcome)
+    status.worker.outcome = "caller edit"
     local info
     lsp._filter_async(function(_, i)
       info = i
     end)
     assert.is_truthy(info:find("(cached)", 1, true))
+    assert.equals("ok", lsp.status().worker.outcome)
   end)
 
   it("filters in this Neovim when the background process can't start", function()
-    local orig_cmd, orig_notify = lsp._worker_cmd, vim.notify
-    lsp._worker_cmd = function()
+    local orig_cmd, orig_notify = Pipeline._worker_cmd, vim.notify
+    Pipeline._worker_cmd = function()
       return { "scoper-no-such-program" }
     end
     vim.notify = function() end
     local ok, dir, info, changed = pcall(filter_async)
-    lsp._worker_cmd, vim.notify = orig_cmd, orig_notify
+    Pipeline._worker_cmd, vim.notify = orig_cmd, orig_notify
     assert.is_true(ok, dir)
     assert.is_truthy(info:find("1/2 entries kept", 1, true))
     assert.is_true(changed)
     assert.equals(1, #read_json(dir .. "/compile_commands.json"))
-  end)
-end)
-
-describe("scoper.cdb.invalid", function()
-  local Cdb = require("scoper.cdb")
-
-  it("accepts a compilation database and names what is wrong with anything else", function()
-    assert.is_nil(Cdb.invalid({}))
-    assert.is_nil(Cdb.invalid({ { file = "a.c", directory = "/d", command = "cc a.c" } }))
-    assert.is_nil(Cdb.invalid({ { file = "a.c", directory = "/d", arguments = { "cc", "a.c" } } }))
-    assert.is_truthy(Cdb.invalid({ oops = 1 }))
-    assert.is_truthy(Cdb.invalid({ "wrong" }))
-    assert.is_truthy(Cdb.invalid({ { file = "a.c", command = "cc" } }))
-    assert.is_truthy(Cdb.invalid({ { file = "a.c", directory = "/d" } }))
-    assert.is_truthy(Cdb.invalid({ { file = "a.c", directory = "/d", arguments = { "cc", 1 } } }))
   end)
 end)
 
@@ -977,16 +964,15 @@ describe("scoper.lsp restart", function()
     local mine = fake_client(p.root)
     lsp.reload_clangd()
     assert.equals(10, mine.stopped_with)
-    local pipeline = require("scoper.pipeline")
-    local resolve, calls = pipeline.resolve, 0
-    pipeline.resolve = function(...)
+    local resolve, calls = Pipeline.resolve, 0
+    Pipeline.resolve = function(...)
       calls = calls + 1
       return resolve(...)
     end
     vim.wait(100, function()
       return false
     end, 5)
-    pipeline.resolve = resolve
+    Pipeline.resolve = resolve
     assert.equals(0, calls)
     assert.is_true(lsp._reloading)
     assert.is_nil(reattached)

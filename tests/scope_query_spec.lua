@@ -120,7 +120,8 @@ describe("shared scope query plans", function()
       local query = Scope.query(definition, project, true)
       local entry = { directory = lib, file = "generated/a.c" }
       assert.is_false(query.matches(lib .. "/" .. entry.file))
-      assert.same({}, require("scoper.cdb").filter({ entry }, Scope.compile(definition, project)))
+      local keep = require("scoper.cdb").classifier(Scope.compile(definition, project), project)
+      assert.is_false(keep(entry))
       assert.is_true(query.matches(lib .. "/ok.c"))
     end
   end)

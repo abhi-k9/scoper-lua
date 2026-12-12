@@ -1,6 +1,6 @@
 -- .luacheckrc
 --
--- Static analysis config for scoper.nvim.
+-- Static analysis config for scoper-lua.
 --
 -- Goal: catch real bugs (unknown global names, unused locals that hide
 -- shadowing, accidentally global variables) without spamming us about

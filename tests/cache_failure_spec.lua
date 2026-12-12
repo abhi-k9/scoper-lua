@@ -1,6 +1,7 @@
 local State = require("scoper.state")
 local Lsp = require("scoper.lsp")
 local Path = require("scoper.path")
+local Pipeline = require("scoper.pipeline")
 
 describe("Scoper filter cache failures", function()
   local root, previous, env, notify, warnings
@@ -44,14 +45,14 @@ describe("Scoper filter cache failures", function()
 
   it("completes an asynchronous request once without spawning a doomed worker", function()
     local calls, result = 0
-    local worker = Lsp._worker_cmd
-    Lsp._worker_cmd = function()
+    local worker = Pipeline._worker_cmd
+    Pipeline._worker_cmd = function()
       error("worker must not start when its cache directory is blocked")
     end
     local ok, err = pcall(Lsp._filter_async, function(dir, info)
       calls, result = calls + 1, { dir = dir, info = info }
     end)
-    Lsp._worker_cmd = worker
+    Pipeline._worker_cmd = worker
     assert.is_true(ok, err)
     assert.equals(1, calls)
     assert.is_nil(result.dir)

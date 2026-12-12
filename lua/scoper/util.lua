@@ -99,11 +99,9 @@ function M.ensure_directory(path)
 end
 
 -- ---------------------------------------------------------------------------
--- Atomic file write: write to a PID-suffixed temp file in the same
--- directory, then rename over the target. rename(2) within one
--- filesystem publishes the completed file without exposing an intermediate
--- partial write to readers. Filesystem notification details vary by platform.
--- mkstemp atomically creates a private sibling owned by this writer.
+-- Write a private sibling to completion before publishing it. For create-only
+-- writes, try a hard link first so a concurrent winner keeps its file. Fall
+-- back to a same-directory rename on filesystems without hard link support.
 function M.atomic_write(path, lines, create_only)
   local fd, tmp = Host.uv.fs_mkstemp(path .. ".tmp.XXXXXX")
   if not fd then return false, "write failed: " .. tostring(tmp) end
@@ -125,10 +123,10 @@ function M.atomic_write(path, lines, create_only)
       return installed == true, why
     end
   end
-  local ok, err = Host.uv.fs_rename(tmp, path)
+  local ok, rename_error = Host.uv.fs_rename(tmp, path)
   if not ok then
     pcall(Host.uv.fs_unlink, tmp)
-    return false, "rename failed: " .. tostring(err)
+    return false, "rename failed: " .. tostring(rename_error)
   end
   return true
 end
