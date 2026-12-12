@@ -56,7 +56,7 @@ local function project_include_index(dirs, project)
   end
 end
 
-local function compile(scope, cwd, already_absolute, brackets, on_region)
+local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
   cwd = Path.normalize(cwd)
   local includes = scope.include or {}
   local aliases = {}
@@ -65,6 +65,9 @@ local function compile(scope, cwd, already_absolute, brackets, on_region)
   end
   local cwd_key = Path.fold(canonical(cwd))
   local dirs, globs, excludes = {}, {}, {}
+  -- Only single-path explanations need the original rule spellings. Keep the
+  -- membership index and allocation-free predicate for bulk callers.
+  local names = trace and {}
   for _, entry in ipairs(includes) do
     local region, pattern = include_region(entry, cwd, brackets)
     if on_region then on_region(entry, region) end
@@ -72,11 +75,13 @@ local function compile(scope, cwd, already_absolute, brackets, on_region)
       local base = Path.fold(canonical(region))
       local prefix = base:sub(-1) == "/" and base or base .. "/"
       globs[#globs + 1] = { matcher = Path.absolute_glob(pattern), prefix = prefix }
+      if names then names[globs[#globs]] = entry end
     else
       dirs[#dirs + 1] = Path.fold(canonical(region))
+      if names then names[dirs[#dirs]] = entry end
     end
   end
-  local indexed = project_include_index(dirs, cwd_key)
+  local indexed = not trace and project_include_index(dirs, cwd_key)
   -- A **/literal/** exclusion matches a complete directory component with a
   -- following slash. A final file of the same name remains eligible. Compile
   -- all other patterns through the general glob matcher.
@@ -84,26 +89,40 @@ local function compile(scope, cwd, already_absolute, brackets, on_region)
   for _, pat in ipairs(scope.exclude or {}) do
     local component = pat:match("^%*%*/([%w_.-]+)/%*%*$")
     if component then
-      components[Path.fold(component)] = true
+      components[Path.fold(component)] = pat
     else
+      local original = pat
       if Path.is_absolute(pat) then pat = canonical(pat) end
       local matcher = Path.exclude_matcher(pat)
-      if matcher then excludes[#excludes + 1] = matcher end
+      if matcher then
+        excludes[#excludes + 1] = matcher
+        if names then names[matcher] = original end
+      end
     end
   end
   if next(components) then
     excludes[#excludes + 1] = function(_, rel)
       for component in rel:gmatch("([^/]+)/") do
-        if components[component] then return true end
+        if components[component] then
+          if trace then trace.exclude = components[component] end
+          return true
+        end
       end
       return false
     end
   end
 
   local unrestricted_includes = #includes == 0
-  local function allowed(key, rel)
+  local function allowed(key, rel, rule)
+    if trace then
+      trace.include = names[rule]
+      trace.relative = rel
+    end
     for _, ex in ipairs(excludes) do
-      if ex(key, rel) then return false end
+      if ex(key, rel) then
+        if trace and names[ex] then trace.exclude = names[ex] end
+        return false
+      end
     end
     return true
   end
@@ -121,11 +140,11 @@ local function compile(scope, cwd, already_absolute, brackets, on_region)
     else
       for _, d in ipairs(dirs) do
         if Path.key_under(key, d) then
-          if #excludes == 0 then return true end
-          if project_rel then return allowed(key, project_rel) end
+          if #excludes == 0 and not trace then return true end
+          if project_rel then return allowed(key, project_rel, d) end
           -- An individual external file has its own name relative to its parent.
           local rel = key == d and d:match("[^/]+$") or Path.relative_under(key, d)
-          if not allowed(key, rel) then return false end
+          if not allowed(key, rel, d) then return false end
           included = true
         end
       end
@@ -134,9 +153,9 @@ local function compile(scope, cwd, already_absolute, brackets, on_region)
       if g.matcher and key:sub(1, #g.prefix) == g.prefix then
         local rel = key:sub(#g.prefix + 1)
         if g.matcher:match(rel) ~= nil then
-          if #excludes == 0 then return true end
-          if project_rel then return allowed(key, project_rel) end
-          if not allowed(key, rel == "" and "." or rel) then return false end
+          if #excludes == 0 and not trace then return true end
+          if project_rel then return allowed(key, project_rel, g) end
+          if not allowed(key, rel == "" and "." or rel, g) then return false end
           included = true
         end
       end
@@ -153,6 +172,27 @@ end
 
 function M.compile(scope, cwd, already_absolute, brackets)
   return compile(scope, cwd, already_absolute, brackets)
+end
+
+-- Report one decisive pair of rules. In particular, an external path can
+-- match several includes with different bases. Keep checking until a veto.
+function M.explain(scope, root, path, enabled)
+  local result = { path = path, matched = true }
+  if enabled == false then
+    result.reason = "disabled"
+    return result
+  end
+  result.matched = compile(scope, root, false, nil, nil, result)(path)
+  if result.exclude then
+    result.reason = "excluded"
+  elseif not result.matched then
+    result.reason = "no_include"
+  elseif result.include then
+    result.reason = "included"
+  else
+    result.reason = "default"
+  end
+  return result
 end
 
 -- Prove a directory cannot contain an admitted file without scanning it.

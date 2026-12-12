@@ -15,6 +15,41 @@ describe("shared scope query plans", function()
     vim.fn.delete(root, "rf")
   end)
 
+  it("explains the external include whose relative exclusion wins", function()
+    local scope = { include = { "../outside", "../outside/lib" }, exclude = { "/skip.c" } }
+    local path = root .. "/outside/lib/skip.c"
+    local result = Scope.explain(scope, root .. "/src", path, true)
+    assert.is_false(result.matched)
+    assert.equals("../outside/lib", result.include)
+    assert.equals("skip.c", result.relative)
+    assert.equals("/skip.c", result.exclude)
+    assert.equals("excluded", result.reason)
+  end)
+
+  it("explains the same decision as the optimized matcher", function()
+    local many = {}
+    for i = 1, 24 do
+      many[i] = "dir" .. i
+    end
+    for _, includes in ipairs({ {}, { "src/**/*.c" }, { "src", "*.h" }, many }) do
+      local scope = { include = includes, exclude = { "**/generated/**", "*.o" } }
+      local match = Scope.compile(scope, root)
+      for _, path in ipairs({
+        "src/main.c",
+        "src/generated/a.c",
+        "src/no.o",
+        "dir19/main.c",
+        "other.c",
+        "file.h",
+      }) do
+        local decision = Scope.explain(scope, root, path, true)
+        assert.equals(match(path), decision.matched)
+        assert.equals(decision.reason == "excluded", decision.exclude ~= nil)
+        if decision.matched and #includes > 0 then assert.is_string(decision.include) end
+      end
+    end
+  end)
+
   it("keeps glob syntax in a project directory literal for relative includes", function()
     local project = root .. "/repo[ab]"
     vim.fn.mkdir(project .. "/src", "p")

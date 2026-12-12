@@ -42,6 +42,12 @@ def exercise(executable, nvim):
             assert invoke("status", option, "", expected=2)["code"] == "invalid_input"
         assert invoke("grep", "-e", "--", expected=1)["count"] == 0
         assert invoke("grep", "-e", "--json", "--invalid", machine=False, expected=2) == b""
+        def diagnose():
+            return invoke("doctor", "--to", str(target))["storage"]
+
+        assert diagnose()["status"] == "empty"
+        assert not legacy.exists() and not target.exists()
+        assert invoke("scope", "explain", "file.cpp")["reason"] == "disabled"
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
@@ -65,6 +71,15 @@ def exercise(executable, nvim):
         assert invoke("scope", "toggle", "--if-version", info["version"], expected=3)["code"] == "state_conflict"
         assert invoke("scope", "toggle", expected=2)["code"] == "invalid_input"
         assert invoke("scope", "match", "src/one.cpp", "outside.cpp")["matches"] == [True, False]
+        why = invoke("scope", "explain", "src/one.cpp")
+        assert why["matched"] and why["include"] == "src" and why["reason"] == "included"
+        assert invoke("scope", "explain", "other.cpp")["reason"] == "no_include"
+        request = dict(protocol=1, project_root=str(project), op="scope.explain", input={
+            "path": "src/generated/test.cpp", "snapshot": {"enabled": True, "definition": {
+                "include": ["src/**/*.cpp"], "exclude": ["**/generated/**"]}}})
+        why = invoke("api", "--protocol", "1", stdin=json.dumps(request).encode())
+        assert why["reason"] == "excluded" and why["exclude"] == "**/generated/**"
+        assert why["include"] == "src/**/*.cpp" and not why["matched"]
         assert [Path(x["path"]) for x in invoke("files")["records"]] == [src / "one.cpp"]
         lines = invoke("grep", "-F", "-e", "value", "--jsonl", machine=False).splitlines()
         assert [json.loads(x)["type"] for x in lines] == ["header", "match", "summary"]
@@ -122,6 +137,10 @@ def exercise(executable, nvim):
 
         state_path = Path(info["state_path"])
         state = json.loads(state_path.read_bytes())
+        state_path.write_bytes(b"{")
+        report = invoke("doctor")
+        assert report["storage"]["status"] == "invalid_source" and report["load_error"]
+        assert state_path.read_bytes() == b"{" and not list(legacy.glob("*.corrupt-*"))
         tracking_id = 123456789012345678901234567890123
         state["extra"] = {"unknown": [], "ids": [tracking_id, -tracking_id, 9007199254740993],
                           "literal": str(tracking_id), "object": {"lexeme": str(tracking_id)}}
@@ -150,11 +169,28 @@ def exercise(executable, nvim):
         target_file = target / state_path.name
         target_file.write_text(json.dumps(divergent), encoding="utf-8")
         assert invoke(*cmd, "--dry-run", expected=3)["code"] == "migration_conflict"
+        assert diagnose()["status"] == "divergent"
+        assert state_path.read_bytes() == before
         target_file.unlink()
         target.rmdir()
         assert invoke(*cmd, "--dry-run")["dry_run"] and not target.exists()
         migrated = Path(invoke(*cmd)["target"])
         assert json.loads(migrated.read_bytes())["extra"] == state["extra"]
+        assert diagnose()["rollback_safe"]
+        active_bytes = migrated.read_bytes()
+        migrated.unlink()
+        report = invoke("doctor")
+        assert report["storage"]["status"] == "missing_target" and report["load_error"]
+        assert not migrated.exists()
+        migrated.write_bytes(active_bytes)
+        state_path.write_bytes(before + b" ")
+        assert diagnose()["status"] == "source_changed"
+        state_path.write_bytes(before)
+        marker = Path(str(state_path) + ".migration.json")
+        activation = marker.read_bytes()
+        marker.write_bytes(b"broken")
+        assert diagnose()["status"] == "invalid_marker"
+        marker.write_bytes(activation)
         reverse = ["state", "migrate", "--from", str(target), "--to", str(legacy)]
         for args in (["--dry-run"], []):
             assert invoke(*reverse, *args, expected=3)["code"] == "migration_conflict"
@@ -202,6 +238,8 @@ assert(s.last_result().persisted)
             saved = json.loads(migrated.read_bytes())
             assert saved["extra"] == state["extra"]
             assert saved["scopes"]["render"]["foreign_id"] == tracking_id
+        report = diagnose()
+        assert report["status"] == "active_edited" and report["healthy"] and not report["rollback_safe"]
         check_extensions()  # Neovim publication after migration
         assert invoke(*cmd, "--rollback", expected=3)["code"] == "migration_conflict"
         assert state_path.read_bytes() == before

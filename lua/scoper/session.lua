@@ -1,12 +1,12 @@
--- lua/scoper/state.lua
+-- lua/scoper/session.lua
 --
 -- All mutable state for Scoper. Two layers:
 --
 --   1. In-memory state (M.state)  – the source of truth at runtime
 --   2. JSON on disk               – persisted per-project (keyed by cwd hash)
 --
--- The JSON file lives in stdpath("data")/scoper/<cwd-hash>.json so each
--- project gets its own scopes and the active selection survives restarts.
+-- The default store uses stdpath("data")/scoper/<project-hash>.json.
+-- Store.open also honors an explicit directory and project migration markers.
 --
 -- Data shape:
 -- {
@@ -147,7 +147,7 @@ local function new(options)
   end
 
   local function read_state(source)
-    local state = ensure_store().load(source)
+    local state = ensure_store().load(source, options.read_only)
     present()
     return state
   end

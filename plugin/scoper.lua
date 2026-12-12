@@ -97,6 +97,35 @@ cmd("ScoperClear", function()
   require("scoper").clear()
 end, { desc = "Empty the active scope (keep excludes)" })
 
+cmd(
+  "ScoperExplain",
+  function(args)
+    local path = args.args ~= "" and args.args:gsub("\\ ", " ") or vim.api.nvim_buf_get_name(0)
+    if path == "" then
+      vim.notify("Scoper: supply a path for an unnamed buffer", vim.log.levels.WARN)
+      return
+    end
+    local decision = require("scoper").explain(path)
+    local reasons = {
+      disabled = "scope disabled",
+      default = "no include restriction",
+      no_include = "no matching include",
+    }
+    local detail = decision.include and ("include " .. decision.include)
+      or reasons[decision.reason]
+      or "no include restriction"
+    if decision.exclude then detail = detail .. ", exclude " .. decision.exclude end
+    vim.notify(
+      ("%s %s (%s)"):format(decision.matched and "In scope" or "Out of scope", path, detail)
+    )
+  end,
+  {
+    nargs = "?",
+    complete = "file",
+    desc = "Explain scope membership for a path or the current buffer",
+  }
+)
+
 cmd("ScoperShow", function()
   require("scoper").show()
 end, { desc = "Show active scope's includes and excludes" })
