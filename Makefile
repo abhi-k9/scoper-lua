@@ -1,11 +1,10 @@
-# Makefile for scoper.nvim — test, lint, format.
+# Makefile for scoper-lua — test, lint, format.
 #
 # Targets:
 #   make test    — run plenary specs headlessly (clones plenary if absent)
 #   make lint    — luacheck lua/, plugin/ and tests/
 #   make check   — lint + fmt-check
-#   make fmt-check — stylua --check (aligned blocks sit in
-#                  `-- stylua: ignore start/end`; see the host Makefile)
+#   make fmt-check — check formatting with stylua
 #   make format  — stylua reformat in-place
 #   make all     — lint + test
 #

@@ -4,12 +4,11 @@ local State = require("scoper.state")
 local Path = require("scoper.path")
 local Util = require("scoper.util")
 local Cdb = require("scoper.cdb")
-local M = {}
-local runtime = M
-function M.bind(owner)
-  runtime = owner or M
-end
 local Database = require("scoper.database")
+local Preparation = require("scoper.preparation")
+local read_json = Preparation.read_json
+local M = {}
+
 local function config()
   return require("scoper").config or {}
 end
@@ -18,13 +17,11 @@ function M.mode()
 end
 function M.resolve(context)
   local opts = vim.deepcopy(config().compilation_database or {})
-  local selected = State.database and State.database()
+  local selected = State.database()
   if selected then
     opts.path, opts.resolver = selected, nil
   end
-  context = context
-    or (State.snapshot and State.snapshot())
-    or { root = State.root(), scope = State.active_name() }
+  context = context or State.snapshot()
   local ok, result =
     pcall(Database.resolve, State.root(), opts, context, (config().lsp or {}).mode == nil)
   local selection = ok and result
@@ -34,8 +31,7 @@ end
 -- Reuse a resolution only within the same operation. Independent callers still
 -- resolve afresh, including arbitrary resolver callbacks and external changes.
 function M.context_key(selection, brackets)
-  local snap = State.snapshot and State.snapshot()
-    or { root = State.root(), scope = State.active_name(), definition = State.active_scope() }
+  local snap = State.snapshot()
   selection = selection or M.resolve(snap)
   local lsp = config().lsp or {}
   return vim.fn.sha256(vim.json.encode({
@@ -55,8 +51,6 @@ function M.context_key(selection, brackets)
   }, { sort_keys = true })),
     selection
 end
-local Preparation = require("scoper.preparation")
-local read_json = Preparation.read_json
 
 local prepare, finish
 
@@ -90,8 +84,7 @@ function M.write_filtered_compile_commands(opts)
     res, job, selection = prepare(opts, selection)
     if job then
       res = Cdb.run(job)
-      -- The synchronous reader has released the decoded command tables.
-      -- Do a proportional, capped GC step here before returning to editor callbacks.
+      -- Reclaim temporary record buffers before returning to editor callbacks.
       if job.meta.source then Cdb.step_gc(job.meta.source.size) end
     end
     local same_context = true
@@ -130,9 +123,9 @@ function prepare(opts, selection)
   )
 end
 
--- For :DiagnosticDump-style reports: the last filter result, and how the
--- last background run ended.
-M._last_result = nil
+-- A cache hit updates the filter result without launching a worker. Keep
+-- the last worker outcome separately so status() can still report it.
+local last_worker
 
 function finish(res, selection)
   local context
@@ -146,7 +139,6 @@ function finish(res, selection)
       or ((res.dir or res.reason == "selected") and "ready" or "unfiltered"),
     at = os.date("%Y-%m-%d %H:%M:%S"),
   })
-  runtime._last_filter = vim.deepcopy(M._last_result)
   if res.warn then vim.notify(res.warn, vim.log.levels.WARN) end
   return res.dir, res.info, res.changed, res.stale, selection, context
 end
@@ -161,7 +153,7 @@ function M.status()
         candidates = {},
         reason = mode == "native" and "native discovery" or "disabled",
       },
-      worker = vim.deepcopy(runtime._last_worker),
+      worker = vim.deepcopy(last_worker),
     }
   end
   local last = M._last_result or {}
@@ -172,12 +164,12 @@ function M.status()
     selection = selection,
     reason = last.reason or selection.reason,
     freshness = last.freshness or "unprepared",
-    worker = vim.deepcopy(runtime._last_worker),
+    worker = vim.deepcopy(last_worker),
   })
 end
 
 -- ---------------------------------------------------------------------------
--- Background preparation normally runs cdb.run in a separate headless editor.
+-- The companion CLI and the headless Neovim fallback both run cdb.run.
 -- The job and result travel as JSON files next to the cache. Legacy reloads
 -- may fall back to synchronous work after worker startup/failure, warning once.
 -- opts.no_sync (used by the strict startup gate) reports failure instead.
@@ -186,14 +178,13 @@ end
 local worker_script =
   Path.normalize(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/cdb_worker.lua")
 
--- A function so lsp_spec can make the process fail.
 function M._worker_cmd(job_path, result_path)
   local executable = require("scoper.companion").resolve(config().executable)
   if executable then return { executable, "worker", job_path, result_path } end
   return { vim.v.progpath, "--clean", "--headless", "-l", worker_script, job_path, result_path }
 end
 
-M._worker_timeout = 120000
+local WORKER_TIMEOUT_MS = 120000
 
 local live_workers = {}
 local warned_fallback = false
@@ -216,7 +207,7 @@ local function run_in_background(job, cb, opts)
       os.remove(result_path)
       vim.uv.fs_rmdir(directory)
     end
-    runtime._last_worker = { outcome = outcome, ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
+    last_worker = { outcome = outcome, ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
   end
   local function run_here(why)
     if opts and opts.no_sync then
@@ -254,12 +245,12 @@ local function run_in_background(job, cb, opts)
   job_path, result_path = directory .. "/request.json", directory .. "/result.json"
   local wrote, write_error = Util.atomic_write(job_path, { vim.json.encode(job) })
   if not wrote then return run_here(write_error) end
-  local timeout = runtime._worker_timeout
+  local timeout = WORKER_TIMEOUT_MS
   if opts and opts.no_sync then
     timeout = math.min(timeout, (config().lsp or {}).prepare_timeout_ms or 5000)
   end
   local ok, err = pcall(function()
-    local cmd = runtime._worker_cmd(job_path, result_path)
+    local cmd = M._worker_cmd(job_path, result_path)
     live_workers[worker] = true
     worker.process = vim.system(cmd, { text = true, timeout = timeout }, function(proc)
       vim.schedule(function()

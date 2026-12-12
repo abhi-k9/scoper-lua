@@ -1,7 +1,5 @@
 -- -l exits with a nonzero status on Lua errors. An error in a -u init or
 -- :PlenaryBustedDirectory Ex command can instead leave a headless editor open.
--- Resolve from cwd so the same entrypoint serves standalone Scoper and host.
-local checkout = vim.fn.getcwd()
 local cache = vim.fn.stdpath("cache") .. "/config-tests"
 local run = vim.fn.tempname()
 vim.o.shadafile = "NONE"
@@ -19,26 +17,6 @@ assert(vim.fn.mkdir(run, "p") == 1)
 -- runtime search path too; Plenary children start with the isolated paths.
 vim.opt.runtimepath = { vim.env.VIMRUNTIME }
 vim.opt.packpath = { vim.env.VIMRUNTIME }
-
-if vim.fn.filereadable(checkout .. "/lazy-lock.json") == 1 then
-  local config = vim.fn.stdpath("config")
-  vim.env.NVIM_TEST_CONFIG = config
-  -- Lazy can rewrite the lock during installation. Run the checkout's current
-  -- sources (including uncommitted edits) from a disposable config directory.
-  local function copy(relative)
-    local destination = config .. "/" .. relative
-    vim.fn.mkdir(vim.fs.dirname(destination), "p")
-    assert(vim.uv.fs_copyfile(checkout .. "/" .. relative, destination))
-  end
-  for _, file in ipairs({ "init.lua", "lazy-lock.json", "README.md", "CHANGES.md" }) do
-    copy(file)
-  end
-  for _, tree in ipairs({ "lua", "doc", "docs", "scoper.nvim/lua", "scoper.nvim/plugin" }) do
-    for name, kind in vim.fs.dir(checkout .. "/" .. tree, { depth = math.huge }) do
-      if kind == "file" then copy(tree .. "/" .. name) end
-    end
-  end
-end
 
 local runner = debug.getinfo(1, "S").source:sub(2)
 local child_init = vim.fs.joinpath(vim.fs.dirname(vim.fs.abspath(runner)), "child_init.lua")
@@ -83,7 +61,6 @@ if stat.type == "file" then
 end
 require("plenary.test_harness").test_directory(target, {
   minimal_init = child_init,
-  -- This entrypoint serves standalone Scoper and the full host config.
   -- Sequential children avoid shared-cache contention and UI timer starvation.
   sequential = true,
   timeout = 60000,

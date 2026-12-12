@@ -1,5 +1,5 @@
--- Standalone Scoper needs a runner even outside the host configuration.
--- Publish only a complete clone; concurrent runners own separate staging paths.
+-- Install the pinned Plenary test runner in the isolated cache. Each runner
+-- stages its own clone so concurrent test runs see only complete installs.
 return function()
   if pcall(require, "plenary.busted") then return end
   local revision = "005c252eb13d23161bab41266b756664e7819fc7"

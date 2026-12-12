@@ -1,11 +1,7 @@
--- lua/scoper/cdb.lua
---
--- The expensive half of the clangd filter: read compile_commands.json,
--- keep the entries in scope, write the result and its meta file. Every
--- input arrives in `job` (built by pipeline.lua) and nothing is read from
--- scoper's state, so the same code runs in this Neovim and in the
--- background process pipeline.lua starts (cdb_worker.lua) to keep expensive
--- database parsing/filtering out of the main loop during ordinary reloads.
+-- Run a job captured by preparation.plan. The editor, headless worker and
+-- companion CLI all use this code without consulting live editor state.
+-- records.lua validates each command before handing its paths to the scope
+-- predicate. Only a complete, current result can become a cache object.
 
 local Host = require("scoper.host")
 local Scope = require("scoper.scope")
@@ -74,25 +70,15 @@ local function intact_object(path, expected)
   if M.same_stamp(before, after) then return after end
 end
 
--- ---------------------------------------------------------------------------
--- The entries whose file `in_scope(path)` accepts.
---
--- A compile_commands entry's `file` may be relative — per the JSON Compilation
--- Database spec it is then relative to that entry's own `directory`, NOT to
--- nvim's cwd. We resolve against `directory` first so databases that emit a
--- relative `file` (some generators do) classify correctly. Absolute `file`
--- values are passed through unchanged.
--- ---------------------------------------------------------------------------
-local function classifier(in_scope, project_root)
+-- Match validated records one at a time. A relative file belongs to its
+-- command's directory. Two commands can name the same file in different
+-- directories, so the cached scope decision needs both fields.
+function M.classifier(in_scope, project_root)
   local previous_file, previous_dir, keep
   local directory_cache = {}
   return function(entry)
-    if type(entry.file) ~= "string" then return false end
     if entry.file ~= previous_file or entry.directory ~= previous_dir then
-      local path = entry.file
-      if type(entry.directory) == "string" then
-        path = Path.absolute(path, entry.directory, nil, directory_cache)
-      end
+      local path = Path.absolute(entry.file, entry.directory, nil, directory_cache)
       if project_root and not Path.is_absolute(path) then
         path = Path.absolute(path, project_root)
       end
@@ -101,51 +87,15 @@ local function classifier(in_scope, project_root)
     return keep
   end
 end
-function M.filter(entries, in_scope, project_root)
-  local keep, result = classifier(in_scope, project_root), {}
-  for _, entry in ipairs(entries) do
-    if keep(entry) then result[#result + 1] = entry end
-  end
-  return result
-end
-
-local function string_list(values)
-  if not Host.is_list(values) then return false end
-  for _, value in ipairs(values) do
-    if type(value) ~= "string" then return false end
-  end
-  return true
-end
-
--- Why `entries` isn't a JSON Compilation Database, or nil if it is: a list
--- of objects, each with a string `file` and `directory` and a string
--- `command` or a list of string `arguments`. A bad database is reported
--- and the previous filtered output is left in place.
-local function invalid_entry(e, i)
-  if type(e) ~= "table" or Host.is_list(e) then return ("entry %d is not an object"):format(i) end
-  if type(e.file) ~= "string" or type(e.directory) ~= "string" then
-    return ("entry %d has no file or directory"):format(i)
-  end
-  if type(e.command) ~= "string" and not string_list(e.arguments) then
-    return ("entry %d has neither a command nor a list of arguments"):format(i)
-  end
-end
-function M.invalid(entries)
-  if not Host.is_list(entries) then return "the top level is not a list" end
-  for i, e in ipairs(entries) do
-    local bad = invalid_entry(e, i)
-    if bad then return bad end
-  end
-end
 
 -- ---------------------------------------------------------------------------
 -- Run one filter job:
 --   job.cc          source compile_commands.json
 --   job.root        project root the scope's paths are relative to
 --   job.scope       { include, exclude }
---   job.out_dir     where compile_commands.json + .scoper-meta.json go
+--   job.out_dir     cache directory for immutable objects and .scoper-meta.json
 --   job.meta        source path/generation and context fingerprint to record
---                   in the advisory meta file (see pipeline.lua)
+--                   in the advisory meta file (see preparation.lua)
 --   job.old_digest  sha256 of the current output, nil when there is none
 --
 -- Returns a table: { dir, info, changed } when the filter applied,
@@ -156,10 +106,10 @@ function M.run(job)
   if source_changed(job) then return stale_result() end
   local keep
   if job.kind ~= "copy" then
-    keep = classifier(Scope.compile(job.scope, job.root, true, job.brackets), job.root)
+    keep = M.classifier(Scope.compile(job.scope, job.root, true, job.brackets), job.root)
   end
   local encoded, kept, total =
-    require("scoper.records").encode_file(job.cc, keep, job.require_native_directory, invalid_entry)
+    require("scoper.records").encode_file(job.cc, keep, job.require_native_directory)
   if source_changed(job) then return stale_result() end
   if not encoded then
     return {

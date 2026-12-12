@@ -4,19 +4,12 @@ local Path = require("scoper.path")
 local Pipeline = require("scoper.pipeline")
 local Cdb = require("scoper.cdb")
 local M = {}
-Pipeline.bind(M)
-M._extra_args = nil
-M._worker_cmd = Pipeline._worker_cmd
-M._worker_timeout = Pipeline._worker_timeout
-function M.write_filtered_compile_commands(opts)
-  return Pipeline.write_filtered_compile_commands(opts)
-end
-function M._filter_async(cb, opts)
-  return Pipeline._filter_async(cb, opts)
-end
-function M._filter_entries(entries, cwd)
-  return Cdb.filter(entries, State.matcher(cwd))
-end
+
+-- Keep the existing clangd entry points. The pipeline owns worker state and
+-- reports it through status(), even when no clangd client has started.
+M.write_filtered_compile_commands = Pipeline.write_filtered_compile_commands
+M._filter_async = Pipeline._filter_async
+
 local function base_clangd_cmd()
   local cfg = require("scoper").config.lsp or {}
   local configured = cfg.cmd or M._base_cmd or { "clangd" }
