@@ -15,7 +15,7 @@ end
 local function token(store)
   return Host.sha256((store.version() or "") .. "\0" .. store.activation)
 end
-function M.open(root, directory)
+function M.open(root, directory, read_only)
   local doc, err = Project.read(root)
   if not doc then M.fail(tostring(err), "invalid_project_config") end
   local defaults, user_err = Project.user()
@@ -25,6 +25,7 @@ function M.open(root, directory)
   local session = require("scoper.session").new({
     state_dir = directory,
     fixed_snapshot = true,
+    read_only = read_only,
     notify = function(message)
       io.stderr:write(message, "\n")
     end,
@@ -109,6 +110,7 @@ local function database(project, op, fallback)
     mode = mode,
     directory = dir,
     source = selected.path,
+    row_index = result.row_index,
     kept = result.kept,
     total = result.total,
     freshness = "ready",
@@ -157,16 +159,12 @@ function M.run(project, op, input, expected)
   if op == "exclude.list" or op == "include.list" then
     return { paths = state.active_scope()[op:match("^[^.]+")], version = current }
   end
-  if op == "project.info" or op == "status" or op == "doctor" or op == "lsp.info" then
+  if op == "project.info" or op == "status" or op == "lsp.info" then
     local result = state.snapshot()
     result.version, result.state_path, result.cache, result.project_config =
       current, store.path(), project.cache, Project.path(project.root)
     result.selection, result.mode =
       selection(project), (project.config.lsp or {}).mode or "filtered"
-    if op == "doctor" then
-      result.runtime = jit.version
-      result.ripgrep = require("cli.search").available()
-    end
     return result
   end
   if op == "cache.info" then return { directory = project.cache } end
@@ -242,4 +240,26 @@ function M.run(project, op, input, expected)
   end
   M.fail("unknown operation", "unsupported_operation")
 end
+
+-- Open failures are part of the report. They must not hide the storage paths
+-- needed to recover from a broken migration or a malformed configuration.
+function M.doctor(root, directory, dest)
+  if dest and not Path.is_absolute(Path.normalize(dest)) then
+    M.fail("doctor --to requires an absolute directory")
+  end
+  local storage =
+    require("scoper.migration").diagnose(root, directory, dest and Path.normalize(dest))
+  local ok, result = pcall(function()
+    return M.run(M.open(root, directory, true), "status", {})
+  end)
+  if not ok then
+    result =
+      { root = root, load_error = type(result) == "table" and result.message or tostring(result) }
+  end
+  result.storage = storage
+  result.runtime = jit.version
+  result.ripgrep = require("cli.search").available()
+  return result
+end
+
 return M

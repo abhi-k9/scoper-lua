@@ -34,7 +34,9 @@ function M.resolve(configured)
     return reply.ok
       and reply.protocol == 1
       and vim.tbl_contains(reply.result.protocols, 1)
-      and vim.tbl_contains(reply.result.capabilities, "cdb.worker.v1")
+      -- Earlier workers can publish rows without checking both command forms.
+      -- Use the bundled Lua worker if the selected CLI predates those checks.
+      and vim.tbl_contains(reply.result.capabilities, "cdb.worker.v2")
   end)
   cache = { path = path, size = stat.size, ino = stat.ino, ctime = stat.ctime }
   if ok and supported then

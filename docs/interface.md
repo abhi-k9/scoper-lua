@@ -7,10 +7,11 @@ Run `scoper help` for command syntax. Global `--project-root PATH` defaults to t
 | Command | Behavior |
 |---|---|
 | `version [--json]` | Report the product version, supported protocol majors and capabilities. |
-| `project info`, `status`, `doctor` | Report the captured project, scope, state version, build selection and locations. Doctor also probes ripgrep. |
+| `project info`, `status`, `doctor [--to DIR]` | Report the captured project, scope, state version, build selection and locations. Doctor also probes ripgrep and [checks state recovery](#diagnose-state-problems). |
 | `scope list/show/create/select/delete/enable/disable/toggle` | Create selects the new scope. Show defaults to the active scope. Deleting the final scope is refused. Toggle requires `--if-version TOKEN` from a prior read. |
 | `include add/remove/list/clear`, `exclude add/remove/list` | Supply one operand per path or pattern. Put `--` before dash-prefixed operands and quote shell globs. Bulk updates return individual outcomes. |
 | `scope match PATH...`, `scope query` | Check membership or report bounded search roots using the saved scope. The API also accepts an unsaved snapshot. |
+| `scope explain PATH` | Explain a single decision, including the decisive include and exclusion when present. |
 | `files [--null\|--json\|--jsonl]`, `grep [-F] -e PATTERN [--json\|--jsonl]` | Traverse with ripgrep and apply the captured exact predicate. Grep uses smart-case regex matching or fixed strings with `-F`. Both accept `--scope NAME` for a temporary named selection. Missing restricted roots yield empty results. |
 | `database list/current/select/clear/prepare` | Inspect candidates, save an explicit path or directory, or prepare the effective compilation database. Ambiguous discovery requires an explicit selection. Prepare is strict by default. With `--fallback`, inspect `disposition`, `diagnostic` and `argv` when preparation is unavailable. |
 | `lsp info`, `lsp clangd-config` | Inspect the current mode or prepare the compilation database and report the command-line arguments to apply to clangd. `clangd-config` also accepts `--fallback`. The editor owns server restarts. |
@@ -18,6 +19,34 @@ Run `scoper help` for command syntax. Global `--project-root PATH` defaults to t
 | `state migrate --from DIR [--to DIR] [--dry-run\|--rollback]` | Inspect or apply an explicit cutover for the selected project root. |
 | `completion bash\|zsh\|fish\|powershell` | Print shell completion definitions. |
 | `api --protocol 1` | Process one UTF-8 JSON request, up to 1 MiB, from standard input. |
+
+## Explain a path
+
+For a scope that includes `src` and excludes `**/generated/**`, run
+`scoper scope explain src/generated/a.cpp --json`. The result inside the
+protocol envelope looks like this on a case-sensitive filesystem.
+
+```json
+{"path":"src/generated/a.cpp","matched":false,"reason":"excluded","include":"src","exclude":"**/generated/**","relative":"src/generated/a.cpp"}
+```
+
+The API operation `scope.explain` accepts one `path` and an optional
+`snapshot` in the same format as `scope.match`. A successful explanation
+exits with code 0 for either decision. Read `matched` for membership.
+
+| Reason | Meaning |
+|---|---|
+| `disabled` | Scoping is off. |
+| `default` | The include list is empty and no exclusion applied. |
+| `included` | The reported include admitted the path. |
+| `no_include` | No include admitted the path. |
+| `excluded` | The reported exclusion vetoed an otherwise eligible path. |
+
+The matcher reports one decisive rule pair. For overlapping external roots,
+an exclusion relative to any admitting include wins. `relative` is the
+comparison string for that decision, after platform case folding. It can
+be absolute outside the project when there are no includes. Membership
+does not check existence or ripgrep ignore files.
 
 ## Prepare a clangd database
 
@@ -48,6 +77,13 @@ against that directory. A malformed record can fail the whole job even
 outside the active scope. On failure, check the diagnostic before choosing
 `--fallback`, which may expose the full database to clangd.
 
+When filtering a database of at least 256 KiB, `database prepare` and
+`lsp clangd-config` may report `row_index`. A first scan can return `built`.
+Another scope over the same source can return `reused`. A worker that
+cannot maintain an index reports `skipped`. A warm output hit, an unfiltered
+copy or a small source needs no index and omits the field. The first scan
+pays the indexing cost. [How reuse works](architecture.md#cross-scope-reuse)
+
 ## Machine protocol
 
 In JSON mode the executable writes an envelope with `protocol`, `ok` and either `result` or `error`. The API echoes an optional string `id`. API operation names join the command words with a dot, such as `scope.select` or `database.prepare`. Every request includes the absolute `project_root` and an `input` object. A persisted mutation can supply the opaque `if_version` at the top level. A concurrent publication or writer lock returns a structured failure. Retry by reading current state and reapplying the intended change.
@@ -75,6 +111,31 @@ Plain file listings use newline records. Plain grep terminates each result with 
 | 4 | Unavailable dependency, unsupported store or failed preparation |
 | 5 | I/O or execution failure |
 | 130 | Reported cancellation |
+
+## Diagnose state problems
+
+Run `scoper doctor --json` from the project root. To compare against a
+proposed destination, use absolute paths and run
+`scoper --state-dir LEGACY doctor --to TARGET --json`. The API operation
+`doctor` accepts an optional `to` path. Without it, Scoper checks the active
+target or the default portable location.
+
+A completed inspection exits with code 0 even when it finds a problem.
+Check `result.storage.healthy`, `status`, `guidance`, `source`, `target` and
+`marker`. If the session cannot open, `result.load_error` replaces the usual
+project details. Inspect that field separately for configuration errors.
+Diagnosis does not take writer locks, create backups or change either copy.
+
+| Storage status | Next step |
+|---|---|
+| `empty`, `local`, `matching` | Confirm the root and original state directory. Matching copies have identical normalized content. |
+| `active`, `active_edited` | Continue using the original directory. Only preview rollback when `rollback_safe` is true. Target edits after activation are normal. |
+| `target_only`, `divergent`, `source_changed` | Stop writers and back up both copies. Compare scopes, enabled flag, database selection and extension fields. Reconcile before moving state. |
+| `missing_target`, `invalid_source`, `invalid_target` | Check permissions, restore a verified copy at the reported location, then reload. |
+| `chained`, `different_target`, `same_store`, `invalid_marker`, `invalid_target_marker` | Inspect both directories and their markers. Resolve a second activation at its source before retrying the first. |
+
+The report is a point-in-time observation. Repeat the migration dry run
+and keep both backups until the CLI and editor agree.
 
 ## State migration
 

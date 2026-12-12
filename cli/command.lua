@@ -39,11 +39,19 @@ local function validate_snapshot(snapshot)
   end
 end
 
-local function match(op, root, paths, definition, enabled)
+local function match(op, root, input, definition, enabled, format)
+  if op == "scope.explain" then
+    local result = Scope.explain(definition, root, input.path, enabled)
+    if format ~= "json" then return Scope.describe(result) end
+    local binary = require("cli.search").binary
+    result.path = binary(result.path)
+    if result.relative then result.relative = binary(result.relative) end
+    return result
+  end
   if op == "scope.match" then
     local matches = enabled and Scope.compile(definition, root)
     local results = {}
-    for i, path in ipairs(paths) do
+    for i, path in ipairs(input.paths) do
       results[i] = not matches or matches(path)
     end
     return { matches = results }
@@ -58,6 +66,7 @@ local function match(op, root, paths, definition, enabled)
 end
 
 local fields = {
+  doctor = { to = "path?" },
   ["database.prepare"] = { fallback = "boolean?" },
   ["lsp.clangd-config"] = { fallback = "boolean?" },
   ["scope.create"] = { name = "string" },
@@ -74,6 +83,7 @@ local fields = {
   ["grep"] = { pattern = "string", literal = "boolean?", scope = "string?" },
   ["state.migrate"] = { from = "path", to = "path?", dry_run = "boolean?", rollback = "boolean?" },
   ["completion"] = { shell = "string" },
+  ["scope.explain"] = { snapshot = "object?", path = "path" },
   ["scope.match"] = { snapshot = "object?", paths = "paths" },
   ["scope.query"] = { snapshot = "object?" },
 }
@@ -113,7 +123,9 @@ end
 local function capabilities()
   local ops = Host.keys(Arguments.operations)
   table.sort(ops)
+  -- Accept legacy jobs without index_path as well as the new validation policy.
   ops[#ops + 1] = "cdb.worker.v1"
+  ops[#ops + 1] = "cdb.worker.v2"
   return { version = "0.2.1", protocols = { 1 }, capabilities = ops }
 end
 local function write(bytes)
@@ -137,6 +149,7 @@ local function execute(op, root, input, options)
   if not Arguments.operations[op] then fail("unknown operation", "unsupported_operation") end
   validate(op, input)
   if op == "completion" then return require("cli.completion")(input.shell) end
+  if op == "doctor" then return Project.doctor(root, options.state_dir, input.to) end
   if op == "state.migrate" then
     local ok, result = pcall(
       require("scoper.migration").run,
@@ -151,12 +164,12 @@ local function execute(op, root, input, options)
   end
   if input.snapshot then
     validate_snapshot(input.snapshot)
-    return match(op, root, input.paths, input.snapshot.definition, input.snapshot.enabled)
+    return match(op, root, input, input.snapshot.definition, input.snapshot.enabled, options.format)
   end
   local project = Project.open(root, options.state_dir)
-  if op == "scope.match" or op == "scope.query" then
+  if op == "scope.match" or op == "scope.query" or op == "scope.explain" then
     local state = project.session
-    return match(op, root, input.paths, state.active_scope(), state.is_enabled())
+    return match(op, root, input, state.active_scope(), state.is_enabled(), options.format)
   end
   if op == "files" or op == "grep" then
     local format, records = options.format, {}

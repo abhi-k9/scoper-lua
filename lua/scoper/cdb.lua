@@ -108,8 +108,13 @@ function M.run(job)
   if job.kind ~= "copy" then
     keep = M.classifier(Scope.compile(job.scope, job.root, true, job.brackets), job.root)
   end
-  local encoded, kept, total =
-    require("scoper.records").encode_file(job.cc, keep, job.require_native_directory)
+  local encoded, kept, total, index
+  if keep and job.index_path and job.meta.source.size >= 256 * 1024 then
+    encoded, kept, total, index = require("scoper.row_index").filter(job, keep)
+  else
+    encoded, kept, total =
+      require("scoper.records").encode_file(job.cc, keep, job.require_native_directory)
+  end
   if source_changed(job) then return stale_result() end
   if not encoded then
     return {
@@ -190,6 +195,7 @@ function M.run(job)
     kept = kept,
     total = total,
     context = job.context,
+    row_index = index,
     info = ("%d/%d entries kept → %s"):format(kept, total, out_path),
     changed = changed,
   }

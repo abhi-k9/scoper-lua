@@ -1,0 +1,110 @@
+local Cdb = require("scoper.cdb")
+local Path = require("scoper.path")
+local Util = require("scoper.util")
+local Records = require("scoper.records")
+
+describe("cross-scope compilation index", function()
+  local root, cc, index, rows, serial
+  local function save()
+    assert(Util.atomic_write(cc, { vim.json.encode(rows) }))
+  end
+  local function filter(include, native)
+    serial = serial + 1
+    return Cdb.run({
+      root = root,
+      cc = cc,
+      scope = { include = { include }, exclude = {} },
+      meta = { source = Cdb.stamp(cc) },
+      out_dir = root .. "/out/" .. serial,
+      index_path = index,
+      require_native_directory = native,
+    })
+  end
+  local function contents(result)
+    assert.is_string(result.dir, result.info)
+    return table.concat(vim.fn.readfile(result.dir .. "/compile_commands.json"), "\n")
+  end
+  before_each(function()
+    root = Path.normalize(vim.fn.tempname())
+    vim.fn.mkdir(root, "p")
+    cc, index, serial = root .. "/commands.json", root .. "/index", 0
+    rows = {
+      { directory = root, file = "a/one.c", command = "cc one.c" },
+      {
+        directory = root .. "/b",
+        file = "two.c",
+        arguments = { "cc", string.rep("x", 270000), "two.c" },
+      },
+      { directory = root .. "/b", file = "two.c", command = "cc -g two.c", extra = { "ö" } },
+      { directory = root .. "/a", file = "two.c", command = "cc -O2 two.c" },
+    }
+    save()
+  end)
+  after_each(function()
+    vim.fn.delete(root, "rf")
+  end)
+
+  it("reuses validated offsets across roots, chunks and duplicate filenames", function()
+    local first = filter("a")
+    assert.equals("built", first.row_index)
+    assert.same({ rows[1], rows[4] }, vim.json.decode(contents(first)))
+    local second = filter("b")
+    assert.equals("reused", second.row_index)
+    assert.equals(2, second.kept)
+    assert.equals(4, second.total)
+    local expected = assert(Records.encode_file(cc, function(entry)
+      return entry.directory == root .. "/b"
+    end))
+    assert.equals(expected, contents(second))
+    local empty = filter("missing")
+    assert.equals("reused", empty.row_index)
+    assert.equals("[]", contents(empty))
+  end)
+
+  it("rejects damaged indexes and revalidates replacements even for excluded records", function()
+    assert.equals("built", filter("a").row_index)
+    local bytes = vim.fn.readfile(index, "b")
+    bytes[4] = "0 1 a/one.c"
+    vim.fn.writefile(bytes, index, "b")
+    local repaired = filter("b")
+    assert.equals("built", repaired.row_index)
+    assert.equals(2, repaired.kept)
+    rows[1].arguments = { false }
+    save()
+    local bad = filter("b")
+    assert.is_nil(bad.dir)
+    assert.matches("invalid arguments", bad.info)
+    assert.equals(2, #vim.json.decode(contents(repaired)))
+  end)
+
+  it("keeps native checks separate and skips newline-delimited path operands", function()
+    rows[1].directory = "relative"
+    save()
+    assert.equals("built", filter("b", false).row_index)
+    local strict = filter("b", true)
+    assert.is_nil(strict.dir)
+    assert.matches("native absolute", strict.info)
+    rows[1].file = "break\nline.c"
+    save()
+    assert.equals("skipped", filter("b").row_index)
+  end)
+
+  it("rejects source changes during indexed reads", function()
+    assert.equals("built", filter("a").row_index)
+    local original, appended = Records.canonical_row, nil
+    Records.canonical_row = function(...)
+      Records.canonical_row = original
+      -- Windows may refuse a rename over an open handle. Append valid JSON
+      -- whitespace so the source size changes while the worker is reading.
+      appended = vim.fn.writefile({ " " }, cc, "a")
+      return original(...)
+    end
+    local ok, result = pcall(filter, "b")
+    Records.canonical_row = original
+    assert.is_true(ok, result)
+    assert.equals(0, appended)
+    assert.is_true(result.stale_source)
+    assert.is_nil(result.dir)
+    assert.equals("built", filter("b").row_index)
+  end)
+end)

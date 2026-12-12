@@ -115,6 +115,7 @@ through these steps to locate a selection, filtering or refresh problem.
 4. **Validate before filtering.** [`records.encode_file`](../lua/scoper/records.lua)
    reads one command at a time and accumulates retained JSON for publication.
    It checks standard fields directly and decodes more complex records.
+   Both `command` and `arguments` must have the right type when supplied together.
    Invalid rows fail preparation even if their files would be excluded.
    [`cdb.classifier`](../lua/scoper/cdb.lua) resolves relative files against
    each command’s directory for matching. Output keeps original operands,
@@ -128,6 +129,23 @@ through these steps to locate a selection, filtering or refresh problem.
    last worker attempt separately. The [LSP adapter](../lua/scoper/lsp.lua)
    decides whether a client needs a restart. Check
    [preparation status](neovim.md#inspect-the-last-preparation) when debugging.
+
+## Cross-scope reuse
+
+For filtered sources of at least 256 KiB, [the row index](../lua/scoper/row_index.lua)
+stores byte offsets, lengths, file operands and directory changes in the project
+cache. A successful full scan writes a private temporary file and renames it.
+The index contains no compiler arguments. Each source path gets one replaceable
+file with an 8 MiB payload limit. Smaller sources, paths containing a newline and
+oversized indexes use the streaming reader.
+
+On a scope change, the worker checks the source generation, validation mode
+and index checksum. It matches paths in source order and reads selected rows
+with bounded read-ahead. A large individual command can exceed the read-ahead
+size. Both paths use the same canonical encoding and publication checks.
+A source edit triggers full validation, including excluded records. No partial
+index is used. A missing or damaged index is a cache miss. A complete warm
+output hit still bypasses the index entirely.
 
 See [current checks](validation.md#current-checks) for the worker, storage
 and search regression tests. The [reference behavior](reference-behavior.md)

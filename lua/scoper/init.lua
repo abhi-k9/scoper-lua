@@ -527,6 +527,17 @@ function M.is_in_scope(path, cwd)
   return State().is_in_scope(path, cwd)
 end
 
+-- Explain a single decision against the same in-memory state as is_in_scope.
+function M.explain(path, cwd)
+  local state = State()
+  return require("scoper.scope").explain(
+    state.active_scope(),
+    cwd or state.root(),
+    path,
+    state.is_enabled()
+  )
+end
+
 -- fn(path) → bool for the active scope as it is now.
 function M.matcher(cwd)
   return State().matcher(cwd)

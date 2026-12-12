@@ -13,6 +13,7 @@ local COMMANDS = {
   "ScoperRemoveExclude",
   "ScoperClear",
   "ScoperShow",
+  "ScoperExplain",
   "ScoperNew",
   "ScoperUse",
   "ScoperDelete",
@@ -62,6 +63,18 @@ describe("scoper commands", function()
     for _, name in ipairs(COMMANDS) do
       assert.equals(2, vim.fn.exists(":" .. name), name)
     end
+  end)
+
+  it("explains a path with spaces and the current buffer", function()
+    State.add_paths("my dir")
+    State.add_excludes("*.o")
+    State.set_enabled(true)
+    vim.cmd([[ScoperExplain my\ dir/test.o]])
+    assert.is_truthy(notes[#notes].msg:find("include my dir, exclude *.o", 1, true))
+    vim.api.nvim_buf_set_name(0, root .. "/other.c")
+    vim.cmd("ScoperExplain")
+    assert.matches("no matching include", notes[#notes].msg)
+    vim.api.nvim_buf_set_name(0, "")
   end)
 
   it(":ScoperAdd takes several directories, with escaped spaces", function()

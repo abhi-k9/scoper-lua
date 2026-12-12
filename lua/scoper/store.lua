@@ -111,7 +111,7 @@ function M.new(root, fresh_state, data_dir, options)
   end
   local release_lock = Lock.release
 
-  local function read_state(source)
+  local function read_state(source, read_only)
     read_error, read_reason = nil, nil
     source = source or read_source()
     local path, contents = source.path, source.contents
@@ -142,6 +142,12 @@ function M.new(root, fresh_state, data_dir, options)
       ok, parsed = pcall(StateJson.decode, (contents:gsub("^\239\187\191", "")))
     end
     if not ok or type(parsed) ~= "table" or Host.is_list(parsed) or StateJson.is_number(parsed) then
+      -- A diagnostic must never write a backup, even if the source becomes
+      -- malformed between marker inspection and the session read.
+      if read_only then
+        read_error, read_reason = "invalid state document", "corrupt"
+        return nil
+      end
       -- Preserve the bytes that failed to parse even if another editor
       -- publishes a replacement between the read and this backup.
       local backup = back_up(path, contents)

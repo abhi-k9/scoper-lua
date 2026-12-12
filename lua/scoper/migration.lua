@@ -111,6 +111,129 @@ function M.open(Store, root, fresh, directory)
   end
   return target
 end
+-- Windows may have both an older, case-sensitive filename and a current
+-- one. Migration and diagnosis must agree about which bytes are authoritative.
+local function original(origin)
+  local source = origin.path()
+  local old = regular(source)
+  if origin.legacy_path ~= source then
+    local other = regular(origin.legacy_path)
+    assert(not (old and other and old ~= other), "ambiguous legacy state")
+    if not old and other then return other, origin.legacy_path end
+  end
+  return old, source
+end
+
+-- Advisory only. Never acquire locks, create directories or repair state here.
+-- The real migration repeats all checks under both writer locks.
+function M.diagnose(root, directory, dest)
+  local Store = require("scoper.store")
+  local origin = Store.new(root, function() end, directory)
+  local report = { source = origin.path(), marker = marker(origin), active = false }
+  local function finish(status, guidance, healthy)
+    report.status, report.guidance, report.healthy = status, guidance, healthy == true
+    return report
+  end
+  local stage = "invalid_marker"
+  local function inspect()
+    local activation = read_marker(origin)
+    report.active = activation ~= nil
+    local destination = activation and activation.target or dest or Host.portable_dir("state")
+    local target = Store.new(root, function() end, destination)
+    report.target = target.path()
+    stage = "invalid_source"
+    local source, path = original(origin)
+    report.source, report.source_exists = path, source ~= nil
+    local doc = source and validate(source)
+    if activation and (not source or Host.sha256(source) ~= activation.source_digest) then
+      return finish(
+        "source_changed",
+        "Keep both copies. Compare the original with its cutover backup and reconcile edits before rollback."
+      )
+    end
+    if activation and dest and Path.key(dest) ~= Path.key(destination) then
+      return finish(
+        "different_target",
+        "Inspect the active target before choosing another destination."
+      )
+    end
+    if Path.key(origin.path()) == Path.key(target.path()) then
+      if activation or dest then
+        return finish(
+          "same_store",
+          "Choose a different target. Inspect any self-referencing migration marker before writing."
+        )
+      end
+      report.target = nil
+    else
+      stage = "invalid_target_marker"
+      if read_marker(target) then
+        return finish(
+          "chained",
+          "Inspect the target as its own state directory. Reconcile or roll back the second migration first."
+        )
+      end
+      stage = "invalid_target"
+      local bytes = regular(target.path())
+      report.target_exists = bytes ~= nil
+      if activation and not bytes then
+        return finish(
+          "missing_target",
+          "Restore the active file from a verified backup, then reload. Keep the original and marker together."
+        )
+      end
+      local other = bytes and validate(bytes)
+      if activation then
+        report.rollback_safe = Host.sha256(bytes) == activation.target_digest
+        if not report.rollback_safe then
+          return finish(
+            "active_edited",
+            "Keep using the original state directory. Reconcile target edits before rollback.",
+            true
+          )
+        end
+        return finish(
+          "active",
+          "Use the original state directory. To undo the move, preview state migrate --from DIR --rollback --dry-run.",
+          true
+        )
+      end
+      if other and not doc then
+        return finish(
+          "target_only",
+          "Check the project root and state directory before creating new scopes. Only the destination contains state."
+        )
+      end
+      if other and StateJson.encode(doc) ~= StateJson.encode(other) then
+        return finish(
+          "divergent",
+          "Back up both files and reconcile their scopes before migration. Preview with state migrate --dry-run."
+        )
+      end
+      if other then
+        return finish(
+          "matching",
+          "Both copies agree. Preview migration with state migrate --dry-run before activating the target.",
+          true
+        )
+      end
+    end
+    if doc then return finish("local", "The original store is in use.", true) end
+    return finish(
+      "empty",
+      "No saved state yet. Check the project root if you expected saved scopes.",
+      true
+    )
+  end
+  local ok, result = pcall(inspect)
+  if ok then return result end
+  report.detail = tostring(result)
+  return finish(
+    stage,
+    "Preserve the files. Check permissions, JSON and schema at the reported location before reloading."
+  )
+end
+
 function M.run(root, from, dest, dry_run, rollback)
   from = Path.normalize(from)
   if dest then dest = Path.normalize(dest) end
@@ -133,15 +256,7 @@ function M.run(root, from, dest, dry_run, rollback)
     if not rollback then
       assert(not read_marker(target), "migration target has its own active migration")
     end
-    local old = regular(origin.path())
-    local source = origin.path()
-    if origin.legacy_path ~= source then
-      local other = regular(origin.legacy_path)
-      assert(not (old and other and old ~= other), "ambiguous legacy state")
-      if not old then
-        old, source = other, origin.legacy_path
-      end
-    end
+    local old, source = original(origin)
     local doc = validate(old)
     local converted = StateJson.encode(doc) .. "\n"
     local existing = regular(target.path())

@@ -10,18 +10,20 @@ local fields = {
   ["exclude.remove"] = "paths+",
   ["database.select"] = "path",
   ["scope.match"] = "paths+",
+  ["scope.explain"] = "path",
   ["grep"] = "pattern",
   ["completion"] = "shell",
 }
 local operations =
-  [[project.info status doctor scope.list scope.show scope.create scope.select scope.delete scope.enable scope.disable scope.toggle include.add include.remove include.list include.clear exclude.add exclude.remove exclude.list files grep database.list database.current database.select database.clear database.prepare lsp.info lsp.clangd-config config.show config.export state.migrate cache.info scope.match scope.query completion]]
+  [[project.info status doctor scope.list scope.show scope.create scope.select scope.delete scope.enable scope.disable scope.toggle include.add include.remove include.list include.clear exclude.add exclude.remove exclude.list files grep database.list database.current database.select database.clear database.prepare lsp.info lsp.clangd-config config.show config.export state.migrate cache.info scope.match scope.query scope.explain completion]]
 M.operations = {}
 for op in operations:gmatch("%S+") do
   M.operations[op] = true
 end
 M.usage = [[Usage: scoper [--project-root PATH] COMMAND [--json]
-  project info | status | doctor
+  project info | status | doctor [--to DIR]
   scope list|show|create|select|delete|enable|disable|toggle|match|query
+  scope explain PATH
   include add|remove|list|clear | exclude add|remove|list
   files [--null|--jsonl] | grep [-F] -e PATTERN [--jsonl]
   database list|current|select|clear|prepare [--fallback] | lsp info|clangd-config [--fallback]
