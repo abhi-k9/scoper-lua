@@ -163,6 +163,45 @@ jobs:
         env:
           SCOPER_EXECUTABLE: ${{ steps.tools.outputs.cli }}
         run: *strict-publication
+      # Run the adapter and comparative benchmarks once, with the same runtime
+      # and runner for both revisions. Other platforms exercise correctness.
+      - name: Set up Node for Fresh prompt tests
+        if: &linux-current runner.os == 'Linux' && matrix.neovim == 'v0.13.0'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Exercise the Fresh picker with simulated prompt events
+        if: *linux-current
+        run: node validation/fresh.mjs
+      - name: Check out the PR base for paired measurements
+        if: runner.os == 'Linux' && matrix.neovim == 'v0.13.0' && github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: performance-base
+          persist-credentials: false
+      - name: Measure matcher, search and database performance
+        if: *linux-current
+        shell: bash
+        env:
+          CANDIDATE: ${{ steps.tools.outputs.cli }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          options=()
+          if [[ -n "$BASE_SHA" ]]; then
+            python performance-base/scripts/build.py --luvi "$RUNNER_TEMP/luvi" --output "$RUNNER_TEMP/base-scoper"
+            options+=(--base "$RUNNER_TEMP/base-scoper")
+          fi
+          python validation/performance.py "$CANDIDATE" "${options[@]}" --output "$RUNNER_TEMP/performance.json"
+      - name: Save performance samples even on regression
+        if: always() && runner.os == 'Linux' && matrix.neovim == 'v0.13.0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: performance-linux
+          path: ${{ runner.temp }}/performance.json
+          if-no-files-found: ignore
+          retention-days: 30
       - name: Stage native release archive
         if: startsWith(github.ref, 'refs/tags/v') && matrix.neovim == 'v0.13.0'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
