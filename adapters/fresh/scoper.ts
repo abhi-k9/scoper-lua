@@ -15,7 +15,12 @@ function cancel() {
 
 function suggest(input: string) {
   const query = input.toLowerCase();
-  editor.setPromptSuggestions(choices.filter(x => x.text.toLowerCase().includes(query)).slice(0, 200));
+  const matches = [];
+  for (const choice of choices) {
+    if (!query || choice.text.toLowerCase().includes(query)) matches.push(choice);
+    if (matches.length === 200) break;
+  }
+  editor.setPromptSuggestions(matches);
 }
 
 async function load(prompt: string, args: string[], title: string) {
@@ -38,7 +43,7 @@ async function load(prompt: string, args: string[], title: string) {
     suggest(queryText);
     if (!choices.length) editor.setStatus("No eligible files in this scope");
   } catch (err) {
-    if (generation === current) editor.setStatus("Scoper: " + String(err));
+    if (generation === current && editor.getCwd() === root) editor.setStatus("Scoper: " + String(err));
   } finally {
     if (generation === current) pending = null;
   }
@@ -62,7 +67,12 @@ editor.on("prompt_cancelled", event => {
 });
 editor.on("prompt_confirmed", event => {
   if (event.prompt_type !== scopePrompt && event.prompt_type !== filePrompt) return true;
-  if (editor.getCwd() !== root || !choices.some(x => x.value === event.input)) return true;
+  // Confirmation closes the prompt even when the user typed an unknown
+  // value or pressed Enter while the process was still loading.
+  if (editor.getCwd() !== root || !choices.some(x => x.value === event.input)) {
+    cancel();
+    return true;
+  }
   if (event.prompt_type === scopePrompt) {
     queryText = "";
     load(filePrompt, ["files", "--scope", event.input], "Open a scoped file");
