@@ -4,6 +4,15 @@ Run `scoper help` for command syntax. Global `--project-root PATH` defaults to t
 
 ## Commands
 
+`scoper --help` lists the flags and build workflow. `scoper --help --json` returns
+the text as `result.usage`. The stream protocol rejects the operation `help`
+with a structured `unsupported_operation` error. Use `version --json` to
+discover capabilities. Use `--` before a path beginning with a dash.
+
+The CLI uses bundled ripgrep first, then absolute PATH entries outside the
+project and process working directory. This also applies to `doctor`.
+If search cannot start, check `scoper doctor --json` and the installation.
+
 | Command | Behavior |
 |---|---|
 | `version [--json]` | Report the product version, supported protocol majors and capabilities. |
@@ -21,6 +30,10 @@ Run `scoper help` for command syntax. Global `--project-root PATH` defaults to t
 | `api --protocol 1` | Process one UTF-8 JSON request, up to 1 MiB, from standard input. |
 
 ## Explain a path
+
+For an existing directory named `lib[ab]`, pass its quoted absolute path to
+`include add` to select it literally. The relative pattern `lib[ab]` matches
+`liba` and `libb`. Use `scope explain` to check the persisted interpretation.
 
 For a scope that includes `src` and excludes `**/generated/**`, run
 `scoper scope explain src/generated/a.cpp --json`. The result inside the
@@ -49,6 +62,14 @@ be absolute outside the project when there are no includes. Membership
 does not check existence or ripgrep ignore files.
 
 ## Prepare a clangd database
+
+To switch configurations, run `scoper database list --json`, then
+`scoper database select out/debug` and `scoper database prepare --json`.
+Run `scoper database clear` to resume configured selection. Missing or
+ambiguous inputs return exit 4 with a selection hint. For `prepare_failed`,
+inspect the reported source, finish or regenerate the build and retry.
+The source is read-only. Each retained command stays in source order,
+including separate commands for one translation unit.
 
 Run these commands from the project root. In this example, the build
 generator has already written `build/debug/compile_commands.json`.

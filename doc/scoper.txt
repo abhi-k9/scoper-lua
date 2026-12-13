@@ -1,0 +1,94 @@
+*scoper.txt*              Project scopes and clangd builds for Neovim 0.12+
+
+Getting started                                             *scoper* *Scoper*
+>
+    :ScoperNew engine
+    :ScoperAdd src include
+    :ScoperExclude **/generated/**
+    :ScoperShow
+<
+If the panel says [off], press t. Relative inputs use the Scoper project
+root, even after :lcd or :tcd. The default root follows global :cd. Override
+project.root with an absolute path or a function in setup().
+
+Scope management                                             *scoper-scopes*
+
+:ScoperNew [name]                                              *:ScoperNew*
+:ScoperUse [name]                                              *:ScoperUse*
+:ScoperDelete [name ...]                                    *:ScoperDelete*
+:ScoperScopes                                                *:ScoperScopes*
+    Create and activate a scope, switch, delete, or list scopes with counts.
+    Omit the name to open a prompt or picker. One scope must remain.
+
+:ScoperToggle                                                *:ScoperToggle*
+:ScoperStatus                                                *:ScoperStatus*
+    Toggle filtering or report its current state. Disabled admits all paths.
+
+:ScoperAdd [path ...]                                           *:ScoperAdd*
+:ScoperRemove [path ...]                                     *:ScoperRemove*
+:ScoperClear                                                  *:ScoperClear*
+    Edit includes. Clear keeps exclusions. An empty list admits all paths
+    before exclusions. Glob examples include src/**/*.cpp and lib/[ab].c.
+    For an existing literal bracket directory use an absolute include.
+    Use forward slashes for Windows globs. Stored paths preserve spelling.
+    Files outside the root are checked against each admitting include.
+
+:ScoperExclude [pattern]                                    *:ScoperExclude*
+:ScoperRemoveExclude [pattern]                        *:ScoperRemoveExclude*
+    Add or remove one pattern. A matching exclusion vetoes an include.
+    **/build/** excludes build subtrees at any depth.
+
+:ScoperExplain [path]                                       *:ScoperExplain*
+:ScoperShow                                                    *:ScoperShow*
+    Explain the current file or a supplied path. Show opens an interactive
+    snapshot. s switches scope, a adds paths, d removes paths, e excludes,
+    t toggles, b chooses a build, f finds, g greps and r refreshes the view.
+    x cancels a running preparation. q or Esc closes the panel.
+
+:ScoperFind                                                    *:ScoperFind*
+:ScoperGrep [query]                                            *:ScoperGrep*
+:ScoperReplace                                              *:ScoperReplace*
+:ScoperTogglePicker                                    *:ScoperTogglePicker*
+    Search within the scope or switch picker. Telescope and fzf-lua retain
+    their own key help. Missing includes may refer to future generated files.
+
+Build selection                                               *scoper-build*
+
+:ScoperDatabase[!] [path]                                  *:ScoperDatabase*
+    Select a directory or a JSON file for the project. Omitting the path
+    opens the panel. ! clears the saved choice. Use b in the panel to pick
+    another build. Selection survives a scope switch.
+
+:ScoperLspReload                                          *:ScoperLspReload*
+    Refresh managed clangd after a rebuild or cancellation. An automatic
+    reload keeps active clients on a partial write. Check :ScoperShow for
+    source, row counts, freshness and worker errors. Native and disabled
+    modes skip managed reloads.
+>
+    require('scoper').setup({
+      executable = false,
+      compilation_database = { candidates = { 'build/debug', 'build' } },
+      lsp = { mode = 'filtered', startup = 'prepare' },
+    })
+<
+    An ordered candidate list establishes priority. For a custom server,
+    pass lsp.cmd as an argv list with an absolute trusted executable. Leave
+    lsp.query_drivers unset unless you trust every matching compiler.
+    Never copy compiler trust globs from a project you have not reviewed.
+
+State and configuration                                       *scoper-state*
+
+:ScoperReload[!]                                             *:ScoperReload*
+    Reload saved state. Save a copy of local changes before using ! to
+    discard them. A conflict leaves the local scope available in memory.
+
+:ScoperConfigExport[!]                                 *:ScoperConfigExport*
+:ScoperConfigReload[!]                                 *:ScoperConfigReload*
+    Export .scoper.json (! permits replacement) or reload its settings
+    (! also imports scope defaults). Resolve unsaved edits before import.
+    Personal overrides precede final trusted project_config.overrides in
+    setup(). The standalone "scoper doctor" reports storage recovery state.
+
+See docs/neovim.md for picker settings and docs/interface.md for the CLI.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
