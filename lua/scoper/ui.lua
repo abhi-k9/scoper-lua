@@ -29,12 +29,15 @@ local has = Util.has
 -- ---------------------------------------------------------------------------
 -- Read-only info panel: list lines in a centered float. `q` or <Esc> closes.
 -- ---------------------------------------------------------------------------
-function M.show_lines(lines, title)
+function M.show_lines(lines, title, action, keys)
   local width = 0
-  for _, l in ipairs(lines) do
-    width = math.max(width, vim.fn.strdisplaywidth(l))
+  local limit = math.floor(vim.o.columns * 0.9)
+  for i, line in ipairs(lines) do
+    -- Errors from a child process can include embedded newlines.
+    lines[i] = line:gsub("[\r\n]+", " ")
+    if width < limit then width = math.max(width, vim.fn.strdisplaywidth(lines[i])) end
   end
-  width = math.min(math.max(width + 4, 40), math.floor(vim.o.columns * 0.9))
+  width = math.min(math.max(width + 4, 40), limit)
   local height = math.min(#lines + 2, math.floor(vim.o.lines * 0.8))
 
   local buf = vim.api.nvim_create_buf(false, true)
@@ -61,6 +64,12 @@ function M.show_lines(lines, title)
   -- Close keys.
   local close = function()
     pcall(vim.api.nvim_win_close, win, true)
+  end
+  for _, key in ipairs(keys or {}) do
+    vim.keymap.set("n", key, function()
+      close()
+      action(key)
+    end, { buffer = buf, nowait = true, silent = true })
   end
   -- stylua: ignore start
   vim.keymap.set("n", "q",     close, { buffer = buf, nowait = true, silent = true, desc = "Close Scoper panel" })

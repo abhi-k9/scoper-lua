@@ -216,6 +216,7 @@ function M.describe(decision)
     or reasons[decision.reason]
     or "no include restriction"
   if decision.exclude then detail = detail .. ", exclude " .. decision.exclude end
+  if decision.exclude and decision.relative then detail = detail .. " on " .. decision.relative end
   return ("%s %s (%s)"):format(
     decision.matched and "In scope" or "Out of scope",
     decision.path,

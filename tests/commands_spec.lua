@@ -65,6 +65,36 @@ describe("scoper commands", function()
     end
   end)
 
+  it("shows decisive rules before a long include list and guards delayed build choices", function()
+    local entries = { "src" }
+    for i = 1, 60 do
+      entries[#entries + 1] = "other" .. i
+    end
+    State.add_paths(entries)
+    State.add_excludes("*.o")
+    State.set_enabled(true)
+    vim.api.nvim_buf_set_name(0, root .. "/src/test.o")
+    vim.fn.writefile({ "[]" }, root .. "/compile_commands.json")
+    vim.cmd.ScoperShow()
+    local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, 14, false), " ")
+    assert.is_truthy(lines:find("exclude *.o on src/test.o", 1, true))
+    assert.matches("Database:", lines)
+    local pick, callback, choices = vim.ui.select
+    vim.ui.select = function(items, _, cb)
+      choices, callback = items, cb
+    end
+    vim.fn.maparg("b", "n", false, true).callback()
+    vim.ui.select = pick
+    assert.equals(Path.normalize(root .. "/compile_commands.json"), choices[1])
+    State.new_scope("changed")
+    callback(choices[1], 1)
+    assert.is_nil(State.database())
+    vim.cmd.ScoperShow()
+    vim.fn.maparg("t", "n", false, true).callback()
+    assert.is_false(State.is_enabled())
+    vim.api.nvim_buf_set_name(0, "")
+  end)
+
   it("explains a path with spaces and the current buffer", function()
     State.add_paths("my dir")
     State.add_excludes("*.o")
