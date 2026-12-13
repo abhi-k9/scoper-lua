@@ -13,7 +13,8 @@ function M.resolve(configured)
     if not Path.is_absolute(path) then return nil, "expected an absolute executable path" end
   else
     local bundled = root .. "/bin/" .. name
-    path = vim.fn.executable(bundled) == 1 and bundled or vim.fn.exepath(name)
+    path = vim.fn.executable(bundled) == 1 and bundled
+      or Path.find_program(name, require("scoper.state").root(), vim.env.PATH)
   end
   if not path or path == "" then return nil, "standalone executable unavailable" end
   local stat = vim.uv.fs_stat(path)

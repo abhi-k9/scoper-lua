@@ -48,11 +48,19 @@ def exercise(executable, nvim):
         assert diagnose()["status"] == "empty"
         assert not legacy.exists() and not target.exists()
         assert invoke("scope", "explain", "file.cpp")["reason"] == "disabled"
+        assert "--if-version" in invoke("--help")["usage"]
+        forbidden = dict(protocol=1, id="help", op="help", project_root=str(project), input={})
+        assert invoke("api", "--protocol", "1", stdin=json.dumps(forbidden).encode(),
+                      expected=2)["code"] == "unsupported_operation"
         caps = invoke("version")["capabilities"]
         assert {"scope.explain", "cdb.worker.v1", "cdb.worker.v2"} <= set(caps)
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
+        invoke("database", "select", "missing.json")
+        error = invoke("database", "prepare", expected=4)
+        assert "missing.json" in error["message"] and "database select" in error["message"]
+        invoke("database", "clear")
         fallback = invoke("lsp", "clangd-config", "--fallback")
         assert fallback["disposition"] == "native" and fallback["argv"] == [], fallback
         assert invoke("scope", "create", "render")["persisted"]

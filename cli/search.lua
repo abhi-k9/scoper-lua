@@ -2,25 +2,19 @@ local uv = require("uv")
 local Json = require("cli.json")
 local Path = require("scoper.path")
 local M = {}
-local function executable()
+local function executable(root)
   local name = Path.is_windows and "rg.exe" or "rg"
   local bundled = Path.absolute(name, require("cli.host").dirname(uv.exepath()))
   local found = uv.fs_stat(bundled)
   if found and found.type == "file" then return bundled end
-  if not Path.is_windows then return name end
-  -- Resolve Windows PATH explicitly so CreateProcess never adds the project
-  -- directory ahead of the user's configured search locations.
-  for dir in (os.getenv("PATH") or ""):gmatch("[^;]+") do
-    local directory = dir:gsub('^"(.*)"$', "%1")
-    local candidate = Path.absolute(name, Path.absolute(directory))
-    local stat = uv.fs_stat(candidate)
-    if stat and stat.type == "file" then return candidate end
-  end
+  return Path.find_program(name, root, os.getenv("PATH"))
 end
 
-local function spawn(options, on_exit)
-  local program = executable()
-  if not program then return nil, "ripgrep is unavailable" end
+local function spawn(options, on_exit, root)
+  local program = executable(root or options.cwd)
+  if not program then
+    return nil, "ripgrep is unavailable; install rg outside the project on an absolute PATH entry"
+  end
   if Path.is_windows and (os.getenv("PATH") or "") == "" then
     -- libuv 1.48 performs a second GetEnvironmentVariableW call even for
     -- absolute executables. An inherited empty PATH can return zero without
@@ -53,11 +47,11 @@ function M.path(value)
   end
   return value
 end
-function M.available()
+function M.available(root)
   local success = false
   local handle = spawn({ args = { "--version" }, stdio = { nil, nil, nil } }, function(code, sig)
     success = code == 0 and sig == 0
-  end)
+  end, root)
   if not handle then return false end
   uv.run()
   handle:close()

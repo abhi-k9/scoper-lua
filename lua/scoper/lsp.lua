@@ -24,7 +24,7 @@ local function base_clangd_cmd()
   if cfg.query_drivers and #cfg.query_drivers > 0 then
     for _, driver in ipairs(cfg.query_drivers) do
       assert(
-        type(driver) == "string" and not driver:find(",", 1, true),
+        type(driver) == "string" and driver:match("%S") and not driver:find("[,%z]"),
         "query_drivers entries must be individual globs without commas"
       )
     end
@@ -148,6 +148,21 @@ end
 -- another project's root the plain flags.
 local function spawn(dispatchers, config)
   local cmd = ours(config.root_dir) and M._cmd or base_clangd_cmd()
+  -- A bare clangd on Windows can resolve to a program in the project
+  -- even when it is absent from PATH. Preserve explicit trusted argv.
+  if cmd[1] == "clangd" then
+    local program = Path.find_program(
+      Path.is_windows and "clangd.exe" or "clangd",
+      config.root_dir or State.root(),
+      (config.cmd_env or {}).PATH or vim.env.PATH
+    )
+    if program then
+      cmd = vim.deepcopy(cmd)
+      cmd[1] = program
+    else
+      error("Scoper: no trusted clangd on PATH; configure an absolute lsp.cmd")
+    end
+  end
   -- Neovim backported 0.13's project-root default to 0.12.7. Earlier
   -- 0.12 releases inherit the editor's cwd unless cmd_cwd is explicit.
   local cwd = config.cmd_cwd

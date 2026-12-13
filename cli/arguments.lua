@@ -20,15 +20,20 @@ M.operations = {}
 for op in operations:gmatch("%S+") do
   M.operations[op] = true
 end
-M.usage = [[Usage: scoper [--project-root PATH] COMMAND [--json]
+M.usage = [[Usage: scoper [--project-root PATH] [--state-dir DIR] COMMAND [--json]
   project info | status | doctor [--to DIR]
   scope list|show|create|select|delete|enable|disable|toggle|match|query
-  scope explain PATH
+  scope explain PATH | scope match PATH... | scope toggle --if-version TOKEN
   include add|remove|list|clear | exclude add|remove|list
-  files [--null|--jsonl] | grep [-F] -e PATTERN [--jsonl]
+  files [--scope NAME] [--null|--jsonl] | grep [--scope NAME] [-F] -e PATTERN [--jsonl]
   database list|current|select|clear|prepare [--fallback] | lsp info|clangd-config [--fallback]
-  config show|export | cache info | state migrate --from DIR [--to DIR] [--dry-run|--rollback]
+  config show|export [--overwrite] | cache info | state migrate --from DIR [--to DIR] [--dry-run|--rollback]
   completion bash|zsh|fish|powershell | version [--json] | api --protocol 1
+
+Use -- before paths beginning with a dash. Quote globs to prevent shell expansion.
+Read status --json for the version token before a conditional write.
+To choose a build, run database list, database select build/debug, then database prepare.
+Use doctor to check state recovery and ripgrep availability.
 ]]
 local values = {
   ["--project-root"] = "root",
@@ -92,7 +97,7 @@ function M.parse(args, fail)
     op = op .. "." .. (table.remove(words, 1) or "")
   end
   if not M.operations[op] and op ~= "version" and op ~= "help" then
-    fail("unknown command: " .. op, "usage")
+    fail("unknown command: " .. op .. ". Run scoper --help for commands.", "usage")
   end
   local field = fields[op]
   if field == "paths+" then

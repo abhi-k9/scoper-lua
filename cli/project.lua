@@ -58,6 +58,13 @@ local function database(project, op, fallback)
     return { mode = mode, directory = Json.null, argv = {} }
   end
   local function unavailable(message, code)
+    local source = selected.path or selected.requested
+    if source then message = source .. ": " .. message end
+    message = message
+      .. (
+        code == "prepare_failed" and ". Regenerate the database and retry database prepare."
+        or ". Run database list, then database select PATH."
+      )
     if not fallback then M.fail(message, code, 4) end
     local canonical = selected.path and selected.path:match("[^/]+$") == "compile_commands.json"
     local directory = canonical and Host.dirname(selected.path) or nil
@@ -258,7 +265,7 @@ function M.doctor(root, directory, dest)
   end
   result.storage = storage
   result.runtime = jit.version
-  result.ripgrep = require("cli.search").available()
+  result.ripgrep = require("cli.search").available(root)
   return result
 end
 

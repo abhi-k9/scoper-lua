@@ -138,6 +138,7 @@ local function display(value)
 end
 local function execute(op, root, input, options)
   if op == "help" then
+    if options.format == "json" then return { usage = Arguments.usage } end
     write(Arguments.usage)
     return
   end
@@ -273,6 +274,9 @@ function M.run(args)
       input = request.input
       if type(input) ~= "table" or Json.is_list(input) then fail("input must be an object") end
       op, options = request.op, { format = "json", version = request.if_version }
+      if op == "help" then
+        fail("use scoper --help outside the protocol", "unsupported_operation")
+      end
     else
       if args[1] == "--help" then args[1] = "help" end
       op, input, options = Arguments.parse(args, fail)
