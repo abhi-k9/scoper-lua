@@ -1,6 +1,7 @@
 -- Probe a trusted absolute path, packaged sibling, or PATH command once per
 -- executable identity. All per-row callbacks remain entirely in-process.
 local Path = require("scoper.path")
+local Cdb = require("scoper.cdb")
 local M = {}
 local cache
 local root = vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2))))
@@ -17,15 +18,9 @@ function M.resolve(configured)
       or Path.find_program(name, require("scoper.state").root(), vim.env.PATH)
   end
   if not path or path == "" then return nil, "standalone executable unavailable" end
-  local stat = vim.uv.fs_stat(path)
-  if not stat or stat.type ~= "file" then return nil, "standalone executable unavailable" end
-  if
-    cache
-    and cache.path == path
-    and cache.size == stat.size
-    and cache.ino == stat.ino
-    and vim.deep_equal(stat.ctime, cache.ctime)
-  then
+  local stamp = Cdb.stamp(path)
+  if not stamp then return nil, "standalone executable unavailable" end
+  if cache and cache.path == path and Cdb.same_stamp(stamp, cache.stamp) then
     return cache.executable, cache.reason
   end
   local ok, supported = pcall(function()
@@ -39,7 +34,12 @@ function M.resolve(configured)
       -- Use the bundled Lua worker if the selected CLI predates those checks.
       and vim.tbl_contains(reply.result.capabilities, "cdb.worker.v2")
   end)
-  cache = { path = path, size = stat.size, ino = stat.ino, ctime = stat.ctime }
+  -- An upgrade may replace the executable while the capability probe runs.
+  -- Never attribute the old process's reply to the replacement.
+  if not Cdb.same_stamp(stamp, Cdb.stamp(path)) then
+    return nil, "Scoper executable changed during probe: " .. path
+  end
+  cache = { path = path, stamp = stamp }
   if ok and supported then
     cache.executable = path
   else
