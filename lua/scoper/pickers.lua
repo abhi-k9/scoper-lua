@@ -59,6 +59,7 @@ local function get_context()
     excludes = query.excludes,
     restricted = query.restricted,
     in_scope = query.matches,
+    matches_with_key = query._matches_with_key,
     context = context,
   }
 end
@@ -114,8 +115,8 @@ local function find_row_visible(ctx)
   local project = key(ctx.cwd)
   local roots = vim.tbl_map(key, ctx.dirs or { ctx.cwd })
   local is_git = Path.exclude_matcher(".git")
-  return function(path)
-    local absolute = key(Path.absolute(path, ctx.cwd))
+  return function(path, absolute)
+    absolute = absolute or key(Path.absolute(path, ctx.cwd))
     local inside_project = Path.key_under(absolute, project)
     local admitted = false
     for _, root in ipairs(roots) do
@@ -154,7 +155,7 @@ end
 function M._telescope_entry_maker(ctx, factory, opts, hide_git)
   local make = opts.entry_maker
   local custom = make or opts.entry_index
-  local in_scope = ctx.in_scope or State.matcher(ctx.cwd)
+  local in_scope = (hide_git and ctx.matches_with_key) or ctx.in_scope or State.matcher(ctx.cwd)
   if not hide_git then in_scope = grep_matcher(in_scope) end
   local outside_git = hide_git and find_row_visible(ctx)
   return function(line)
@@ -166,7 +167,10 @@ function M._telescope_entry_maker(ctx, factory, opts, hide_git)
     -- makers and index overrides can intentionally supply a different path.
     local path = (custom and entry.path) or entry.filename or (hide_git and entry.value)
     if type(path) ~= "string" or path == "" then return nil end
-    if not in_scope(path) or outside_git and not outside_git(path) then return nil end
+    local accepted, key = in_scope(path)
+    if not accepted or outside_git and not outside_git(path, ctx.matches_with_key and key) then
+      return nil
+    end
     return entry
   end
 end
@@ -176,15 +180,14 @@ end
 -- filtering wrong-directory results alone would only conceal missing results.
 local function telescope_literal_paths(ctx)
   local expand = require("telescope.utils").path_expand
-  local paths = { ctx.cwd }
-  for _, dir in ipairs(ctx.dirs or {}) do
-    paths[#paths + 1] = Path.relative(dir, ctx.cwd)
-  end
-  for _, path in ipairs(paths) do
+  local function literal(path)
     local ok, expanded = pcall(expand, path)
     if
       not ok
-      or Path.key(Path.absolute(expanded, ctx.cwd)) ~= Path.key(Path.absolute(path, ctx.cwd))
+      or (
+        expanded ~= path
+        and Path.fold(Path.absolute(expanded, ctx.cwd)) ~= Path.fold(Path.absolute(path, ctx.cwd))
+      )
     then
       vim.notify(
         ("Scoper: Telescope cannot preserve the literal directory %q; search refused."):format(path),
@@ -192,27 +195,22 @@ local function telescope_literal_paths(ctx)
       )
       return false
     end
+    return true
   end
-  return true
-end
-
--- ---------------------------------------------------------------------------
--- Backend detection lives in scoper.util (has / prefer_fzf). Re-checked
--- per call so a backend installed mid-session is picked up.
--- ---------------------------------------------------------------------------
-local has = Util.has
-
--- The search dirs relative to the project root when inside it, the way fzf-lua
--- passes `search_paths`: the tools match excludes against the paths they
--- list, which then don't contain the folders above the cwd.
-local function cwd_relative(dirs, cwd)
-  if not dirs then return nil end
-  return vim.tbl_map(function(d)
-    local path = Path.relative(d, cwd)
+  if not literal(ctx.cwd) then return false end
+  if not ctx.dirs then return true end
+  local paths = {}
+  for _, dir in ipairs(ctx.dirs) do
+    local path = Path.relative(dir, ctx.cwd)
+    if not literal(path) then return false end
     -- Telescope appends these operands directly to the finder argv.
-    return path:sub(1, 1) == "-" and "./" .. path or path
-  end, dirs)
+    paths[#paths + 1] = path:sub(1, 1) == "-" and "./" .. path or path
+  end
+  return true, paths
 end
+
+-- Re-check per call so a backend installed mid-session is picked up.
+local has = Util.has
 
 -- ---------------------------------------------------------------------------
 -- Telescope: non-closing <M-p> mapping that shows the highlighted entry's
@@ -349,9 +347,21 @@ end
 -- stay in this editor: fzf-lua's subprocess serializer cannot retain them.
 function M._fzf_transform(ctx, grep)
   local matches = grep and grep_matcher(ctx.in_scope) or ctx.in_scope
+  local parse_opts = { cwd = ctx.cwd }
   return function(line, opts)
     local path = line
-    if grep then path = require("fzf-lua.path").entry_to_file(line, { cwd = ctx.cwd }).path end
+    if grep then
+      -- Our --color=always rg command delimits the filename independently
+      -- of the hit text. fzf-lua's general action parser stats every colon
+      -- prefix and looks up buffers. Only trust this exact raw field layout.
+      -- Leave plain rows, colon paths, home expansion and icons to fzf-lua.
+      path = line:match(
+        "^\27%[0m\27%[35m([^\27:\r\n]+)\27%[0m:\27%[0m\27%[32m%d+\27%[0m:\27%[0m%d+\27%[0m:"
+      )
+      if not path or path:sub(1, 1) == "~" or path:find("\226\128\130", 1, true) then
+        path = require("fzf-lua.path").entry_to_file(line, parse_opts).path
+      end
+    end
     if type(path) ~= "string" or not matches(path) then return nil end
     return require("fzf-lua.make_entry").file(line, opts)
   end
@@ -501,12 +511,13 @@ function M.find()
   end
 
   if not files_without_rg and has("telescope.builtin") then
-    if not telescope_literal_paths(ctx) then return end
+    local ok, paths = telescope_literal_paths(ctx)
+    if not ok then return end
     local config = require("telescope.config")
     local opts = {
       prompt_title = ("Find [%s]"):format(ctx.name),
       cwd = ctx.cwd,
-      search_dirs = cwd_relative(ctx.dirs, ctx.cwd),
+      search_dirs = paths,
       hidden = true,
       follow = follow_links(),
       attach_mappings = attach_show_path_mapping,
@@ -536,7 +547,7 @@ function M.find()
   vim.ui.input({ prompt = ("Find [%s] file: "):format(ctx.name) }, function(name)
     if not name or name == "" or not vim.api.nvim_win_is_valid(source) then return end
     local ok, err = pcall(vim.api.nvim_win_call, source, function()
-      local file, found = M._find_in_scope(ctx, name)
+      local file, found = M._find_in_scope(ctx, name, true)
       if not file then
         vim.notify(
           found > 0
@@ -588,15 +599,29 @@ end
 -- The plain-vim :ScoperFind lookup: the absolute path of the first file
 -- called `name` below the scope's dirs that the scope's excludes don't
 -- hide (or nil), and how many files of that name there were in all.
-function M._find_in_scope(ctx, name)
-  local dirs, found, seen = {}, {}, {}
+-- The prompt only needs to distinguish zero matches from all excluded.
+-- Stop at the first eligible row there. Other callers still get an exact
+-- distinct count. Explicit files keep precedence over directory walks.
+function M._find_in_scope(ctx, name, first_only)
+  local dirs, seen = {}, {}
+  local count, selected = 0, nil
+  local in_scope = ctx.in_scope or State.matcher(ctx.cwd)
+  local function visit(file, key)
+    if seen[key] then return end
+    seen[key] = true
+    count = count + 1
+    if not selected then
+      local full = vim.fn.fnamemodify(file, ":p")
+      if in_scope(full) then selected = full end
+    end
+    return first_only and selected
+  end
   for _, root in ipairs(ctx.dirs or { ctx.cwd or State.root() }) do
     local stat = vim.uv.fs_stat(root)
     if stat and stat.type == "file" then
-      if
-        name == vim.fs.basename(root) or Path.key(Path.absolute(name, ctx.cwd)) == Path.key(root)
-      then
-        found[#found + 1], seen[Path.key(root)] = root, true
+      local key = Path.key(root)
+      if name == vim.fs.basename(root) or Path.fold(Path.absolute(name, ctx.cwd)) == key then
+        if visit(root, key) then return selected, count end
       end
     else
       dirs[#dirs + 1] = root
@@ -604,18 +629,10 @@ function M._find_in_scope(ctx, name)
   end
   if #dirs > 0 then
     for _, file in ipairs(native_matches(name, dirs)) do
-      local key = Path.key(Path.absolute(file, ctx.cwd))
-      if not seen[key] then
-        found[#found + 1], seen[key] = file, true
-      end
+      if visit(file, Path.fold(Path.absolute(file, ctx.cwd))) then break end
     end
   end
-  local in_scope = ctx.in_scope or State.matcher(ctx.cwd)
-  for _, f in ipairs(found) do
-    local full = vim.fn.fnamemodify(f, ":p")
-    if in_scope(full) then return full, #found end
-  end
-  return nil, #found
+  return selected, count
 end
 
 -- ---------------------------------------------------------------------------
@@ -679,7 +696,8 @@ function M.grep(initial_query)
   end
 
   if has("telescope.builtin") then
-    if not telescope_literal_paths(ctx) then return end
+    local ok, paths = telescope_literal_paths(ctx)
+    if not ok then return end
     local config = require("telescope.config")
     local configured = config.pickers.live_grep or {}
     local flags = overlap_flags(ctx.dirs, ctx.cwd)
@@ -687,7 +705,7 @@ function M.grep(initial_query)
     require("telescope.builtin").live_grep({
       prompt_title = ("Grep [%s]"):format(ctx.name),
       cwd = ctx.cwd,
-      search_dirs = cwd_relative(ctx.dirs, ctx.cwd),
+      search_dirs = paths,
       default_text = initial_query or "",
       attach_mappings = attach_show_path_mapping,
       -- Telescope passes its resolved options here before starting a job.
@@ -742,9 +760,25 @@ function M.grep(initial_query)
   -- so this backend agrees with the fzf-lua / telescope ones.
   if ctx.restricted or #ctx.excludes > 0 then
     local in_scope = ctx.in_scope or State.matcher()
-    local kept = vim.tbl_filter(function(item)
-      return item.bufnr == 0 or in_scope(vim.api.nvim_buf_get_name(item.bufnr))
-    end, vim.fn.getqflist())
+    -- getqflist() returns a private copy. Compact it in order and cache
+    -- just one buffer decision, never its hit coordinates or text.
+    local kept = vim.fn.getqflist()
+    local last, accepted
+    local write = 1
+    for i = 1, #kept do
+      local item = kept[i]
+      if item.bufnr ~= last then
+        last = item.bufnr
+        accepted = last == 0 or in_scope(vim.api.nvim_buf_get_name(last))
+      end
+      if accepted then
+        kept[write] = item
+        write = write + 1
+      end
+    end
+    for i = write, #kept do
+      kept[i] = nil
+    end
     vim.fn.setqflist({}, "r", { items = kept })
     if #kept == 0 then
       vim.notify(("Scoper: no matches in scope %q (all excluded)"):format(ctx.name))
