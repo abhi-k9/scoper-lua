@@ -48,16 +48,30 @@ def exercise(executable, nvim):
         assert diagnose()["status"] == "empty"
         assert not legacy.exists() and not target.exists()
         assert invoke("scope", "explain", "file.cpp")["reason"] == "disabled"
+        assert "--if-version" in invoke("--help")["usage"]
+        forbidden = dict(protocol=1, id="help", op="help", project_root=str(project), input={})
+        assert invoke("api", "--protocol", "1", stdin=json.dumps(forbidden).encode(),
+                      expected=2)["code"] == "unsupported_operation"
         caps = invoke("version")["capabilities"]
         assert {"scope.explain", "cdb.worker.v1", "cdb.worker.v2"} <= set(caps)
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"
+        invoke("database", "select", "missing.json")
+        error = invoke("database", "prepare", expected=4)
+        assert "missing.json" in error["message"] and "database select" in error["message"]
+        invoke("database", "clear")
         fallback = invoke("lsp", "clangd-config", "--fallback")
         assert fallback["disposition"] == "native" and fallback["argv"] == [], fallback
         assert invoke("scope", "create", "render")["persisted"]
         added = invoke("include", "add", "src", "src")
         assert [item["changed"] for item in added["items"]] == [True, False]
+        literal = project / "lib[ab]"
+        literal.mkdir()
+        invoke("include", "add", str(literal))
+        invoke("scope", "enable")
+        assert invoke("scope", "match", "lib[ab]/a.c", "liba/a.c")["matches"] == [True, False]
+        invoke("include", "remove", str(literal))
         # Stored paths stay literal when an environment variable is later set.
         variable = "SCOPER_WORKFLOW_LITERAL"
         env.pop(variable, None)
@@ -254,6 +268,12 @@ assert(s.last_result().persisted)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             codes = list(pool.map(writer, range(4)))
         assert sorted(codes) == [0, 3, 3, 3], codes
+        names = ["generated" + str(i) for i in range(4)]
+        saved = json.loads(migrated.read_bytes())
+        includes = saved["scopes"][saved["active"]]["include"]
+        winners = [code == 0 for code in codes]
+        assert [name in includes for name in names] == winners, includes
+        assert invoke("scope", "match", *(name + "/x.cpp" for name in names))["matches"] == winners
         check_extensions()  # CLI publication after the editor
 
         selected = project / "commands with spaces.json"

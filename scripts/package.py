@@ -16,7 +16,7 @@ import zipfile
 from build import ROOT, build
 from ripgrep import install as install_ripgrep
 
-SOURCE = ("README.md", "LICENSE", "docs", "licenses", "lua", "plugin", "cli", "adapters/fresh", "scripts/build.py")
+SOURCE = ("README.md", "LICENSE", "doc", "docs", "licenses", "lua", "plugin", "cli", "adapters/fresh", "scripts/build.py")
 
 
 def pack(tree, output, windows):
@@ -73,6 +73,7 @@ def main(runtime, out):
         pack(tree, output, windows)
         install = base / "offline install"
         shutil.unpack_archive(str(output), str(install))
+        assert (install / "doc/scoper.txt").is_file()
         installed = install / "bin" / binary.name
         env = dict(os.environ, PATH="", SCOPER_STATE_DIR=str(base / "state"))
         assert json.loads(subprocess.check_output([installed, "version", "--json"], env=env))["ok"]

@@ -48,6 +48,26 @@ describe("declarative project configuration", function()
     assert.same(before, vim.fn.readfile(Project.path(root)))
   end)
 
+  it("leaves effective settings and unsaved edits untouched on refused import", function()
+    Scoper.setup({ picker = "telescope" })
+    State.add_paths("src")
+    State.set_enabled(true)
+    local save = State.store().save
+    State.store().save = function()
+      return false, "busy", "busy"
+    end
+    State.add_excludes("*.tmp")
+    State.store().save = save
+    write({ version = 1, settings = { picker = "auto" }, scopes = { default = { include = {} } } })
+    local ok, err = Scoper.reload_project_config(true)
+    assert.is_false(ok)
+    assert.matches("unsaved", err)
+    assert.equals("telescope", Scoper.config.picker)
+    assert.is_true(Scoper.snapshot().unsaved)
+    assert.is_false(Scoper.is_in_scope("src/file.tmp"))
+    assert.is_true(State.save())
+  end)
+
   it("preserves saved scopes until explicitly applying configured definitions", function()
     Scoper.setup({})
     State.add_paths("src")

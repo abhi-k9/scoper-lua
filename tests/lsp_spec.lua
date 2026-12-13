@@ -760,10 +760,14 @@ describe("scoper.lsp.clangd_cmd", function()
 end)
 
 describe("scoper.lsp clangd config", function()
-  local p, orig_executable, orig_start, started
+  local p, orig_executable, orig_start, started, orig_find
 
   before_each(function()
     p = setup_project()
+    orig_find = Path.find_program
+    Path.find_program = function()
+      return "clangd"
+    end
     orig_executable, orig_start = vim.fn.executable, vim.lsp.rpc.start
     vim.fn.executable = function()
       return 1
@@ -776,6 +780,7 @@ describe("scoper.lsp clangd config", function()
   end)
 
   after_each(function()
+    Path.find_program = orig_find
     vim.fn.executable, vim.lsp.rpc.start = orig_executable, orig_start
     pcall(vim.api.nvim_del_augroup_by_name, "scoper_clangd_cmd")
     teardown_project(p)
@@ -788,6 +793,19 @@ describe("scoper.lsp clangd config", function()
     cmd({}, { root_dir = root_dir, cmd_cwd = cmd_cwd })
     return started[#started]
   end
+
+  it("refuses an implicit project executable before starting the RPC transport", function()
+    Path.find_program = function()
+      return nil
+    end
+    lsp._apply({ "clangd" })
+    local ok, err = pcall(spawn, p.root)
+    assert.is_false(ok)
+    assert.matches("absolute lsp.cmd", err)
+    assert.same({}, started)
+    lsp._apply({ vim.v.progpath, "--version" })
+    assert.equals(vim.v.progpath, spawn(p.root).cmd[1])
+  end)
 
   it("gives this project's clangd the scoped cmd and other projects the plain one", function()
     local scoped = { "clangd", "--compile-commands-dir=/cache/x" }
@@ -919,6 +937,29 @@ describe("scoper.lsp restart", function()
     vim.notify, lsp._reattach, lsp._timing = saved.notify, saved.reattach, saved.timing
     require("scoper").config.lsp = saved.config
     teardown_project(p)
+  end)
+
+  it("keeps clangd alive during an incomplete build and retries a repaired source", function()
+    local mine = fake_client(p.root)
+    State.add_paths("src")
+    State.set_enabled(true)
+    vim.fn.writefile({ "[{" }, p.cc)
+    lsp.reload_clangd({ auto = true })
+    assert.is_true(vim.wait(10000, function()
+      return not lsp._reloading
+    end))
+    assert.is_nil(mine.stopped_with)
+    assert.equals("invalid_database", lsp.status().reason)
+    p.write_cc()
+    lsp.reload_clangd({ auto = true })
+    assert.is_true(vim.wait(10000, function()
+      return mine.stopped_with ~= nil
+    end, 5))
+    exit(mine)
+    settle()
+    local status = lsp.status()
+    assert.equals("ready", status.freshness)
+    assert.same({ p.entry("src/a.c") }, read_json(status.dir .. "/compile_commands.json"))
   end)
 
   it("restarts only this project's clangd, and re-attaches once it has exited", function()

@@ -45,7 +45,7 @@ describe("compilation database selection", function()
   it("probes each candidate once and discovers filesystem changes on the next lookup", function()
     local first = root .. "/first.json"
     local nested = put(root .. "/build/compile_commands.json")
-    local opts = { candidates = { first, "build" } }
+    local opts = { candidates = { first, "build", nested, "./build", first } }
     local stat, probes = vim.uv.fs_stat, {}
     vim.uv.fs_stat = function(path)
       probes[#probes + 1] = path

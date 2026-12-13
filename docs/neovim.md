@@ -80,6 +80,11 @@ three shapes:
 
 ### Scope membership
 
+An existing `lib[ab]` directory can be selected literally by its absolute
+path, including under the project root. A relative `lib[ab]/*.cpp` keeps
+its character-class meaning. Remove and re-add an old relative rule as an
+absolute path to change its interpretation. Existing state is left intact.
+
 | Command | What |
 |---|---|
 | `:ScoperAdd [path...]` | Add directories, files or globs (`~` and `$VARS` expand). Missing paths remain selected with a warning. Path-prefix completion stops at glob syntax to avoid recursive scans while typing. No args → interactive directory-input loop. |
@@ -202,7 +207,32 @@ this project's clangd is not running.
 ## Help inside panels and selectors
 
 `:ScoperShow` lists the project root, scope, persistence and database status.
-Press `q` or Esc to close the panel.
+The panel shows the current file decision and matching rules before long lists.
+Press `s` to switch scopes, `a` to add paths, `d` to remove includes, `e` to
+exclude, `t` to toggle filtering, `f` to find files or `g` to grep. Press
+`b` to choose a discovered build, enter a custom path, or restore automatic
+selection. The choices expire if the project or scope changes. Press `r` to
+refresh this snapshot, `q` or Esc to close it. See `:help scoper`.
+
+A running worker shows elapsed milliseconds. Press `x` while it runs to
+cancel preparation. This leaves already running clients attached. Retry
+with `:ScoperLspReload` after generating a complete database. A stale result
+means the source or the cached object changed. During an incomplete write,
+automatic refresh keeps attached clients running and reports the error.
+A manual reload can still fall back to unfiltered discovery.
+
+For multiple build trees, use an explicit priority list, for example
+`compilation_database = { candidates = { "out/debug", "out/release" } }`.
+A saved selection wins over that list. Use `:ScoperDatabase!` to clear it.
+For Windows, use forward slashes in globs and an absolute argv such as
+`lsp = { mode = "filtered", cmd = { "C:/LLVM/bin/clangd.exe" } }`.
+The default clangd and PATH companion lookup skip relative entries and
+project-local executables. Only configure absolute binaries you trust.
+Bare compiler names in a database do not grant query-driver permission.
+
+If importing scope defaults is refused, preserve the local edits first.
+A failed save keeps an in-memory overlay, even across project switches.
+Review disk state before running `:ScoperReload!`, which discards local edits.
 
 Telescope searches and multi-selection dialogs provide F1 and Normal-mode `g?`
 for the native key reference. Multi-selection shows Tab/Enter hints and names

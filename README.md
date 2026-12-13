@@ -2,6 +2,8 @@
 
 Scoper limits file searches, grep results and clangd compilation databases to named project scopes. The plugin and standalone executable share their matcher, project state, writer locks and compilation database preparation.
 
+In Neovim, run `:ScoperShow` to inspect the current file, edit the scope or select a build. Press `b` for compilation databases, `r` to refresh status, or `x` to cancel active preparation. See `:help scoper` for the command reference. For large workspaces, see the [paired measurements and reproducible fixtures](docs/scale.md).
+
 ## Install
 
 The plugin supports **Neovim 0.12.x and 0.13.x**. The minimum version is 0.12.0. The standalone CLI includes its own Lua runtime and runs without Neovim.

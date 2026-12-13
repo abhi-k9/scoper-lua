@@ -307,19 +307,22 @@ local function overlap_flags(dirs, cwd)
   local flags, roots = {}, {}
   if not dirs or #dirs < 2 then return flags end
   for _, dir in ipairs(dirs) do
-    roots[dir] = true
+    roots[Path.fold(dir)] = true
   end
+  local project = Path.fold(cwd)
   for _, dir in ipairs(dirs) do
-    if dir ~= cwd and Path.key_under(dir, cwd) then
-      local parent = vim.fs.dirname(dir)
-      while parent and Path.key_under(parent, cwd) do
+    local key = Path.fold(dir)
+    if key ~= project and Path.key_under(key, project) then
+      local parent = vim.fs.dirname(key)
+      while parent and Path.key_under(parent, project) do
         if roots[parent] then
           local rel = Path.relative(dir, cwd)
           flags[#flags + 1] = "--glob=!/" .. rel:gsub("([*?%[%]{}\\])", "\\%1")
           break
         end
-        if parent == cwd then break end
-        parent = vim.fs.dirname(parent)
+        local next_parent = vim.fs.dirname(parent)
+        if parent == project or next_parent == parent then break end
+        parent = next_parent
       end
     end
   end

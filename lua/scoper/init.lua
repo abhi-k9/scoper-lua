@@ -160,6 +160,11 @@ function M.reload_project_config(apply_scopes)
     M.project_config_status = { path = Project.path(root), error = err }
     return false, err
   end
+  -- Refusing an import must leave the running picker, database and LSP
+  -- configuration intact, including an overlay saved on a previous visit.
+  if apply_scopes and State().has_unsaved(root) then
+    return false, "save or recover unsaved scope changes before importing"
+  end
   setup(base_options, root, document)
   if apply_scopes then
     local result = State().apply_project_defaults()
@@ -326,50 +331,10 @@ end
 
 -- Show the active scope's contents in a floating panel.
 function M.show()
-  local scope = State().active_scope()
-  if not scope then return end
-  local lines = {
-    -- stylua: ignore start
-    ("Active scope:  %s"):format(State().active_name()),
-    ("Enabled:       %s"):format(State().is_enabled() and "yes" or "no"),
-    -- stylua: ignore end
-    "",
-    ("Include (%d):"):format(#scope.include),
-  }
-  if #scope.include == 0 then
-    table.insert(lines, "  (all paths; exclusions still apply when enabled)")
-  else
-    for _, p in ipairs(scope.include) do
-      table.insert(lines, "  " .. p)
-    end
-  end
-  table.insert(lines, "")
-  table.insert(lines, ("Exclude (%d):"):format(#scope.exclude))
-  if #scope.exclude == 0 then
-    table.insert(lines, "  (none)")
-  else
-    for _, p in ipairs(scope.exclude) do
-      table.insert(lines, "  " .. p)
-    end
-  end
-  local snapshot = M.status_snapshot()
-  vim.list_extend(lines, {
-    "",
-    "Project: " .. snapshot.root,
-    "Revision: " .. snapshot.revision,
-    "Persistence: " .. tostring(snapshot.result.reason),
-    "Selected database: " .. tostring(snapshot.database or "automatic/configured"),
-  })
-  if snapshot.lsp then
-    local selection = snapshot.lsp.selection or {}
-    vim.list_extend(lines, {
-      "LSP mode: " .. tostring(snapshot.lsp.mode),
-      "Database source: "
-        .. tostring(snapshot.lsp.source or selection.path or selection.reason or "native discovery"),
-      "LSP status: " .. tostring(snapshot.lsp.reason or snapshot.lsp.info or "ready"),
-    })
-  end
-  UI().show_lines(lines, "Scoper — " .. State().active_name())
+  local context = State().context()
+  require("scoper.panel").show(M, M.status_snapshot(), function()
+    return same_context(context, true)
+  end)
 end
 
 function M.new(name)
@@ -392,7 +357,19 @@ end
 function M.use(name)
   if not name or name == "" then
     local context = State().context()
-    UI().pick_one(State().scope_names(), { prompt = "Switch to scope:" }, function(choice)
+    UI().pick_one(State().scope_names(), {
+      prompt = "Switch to scope:",
+      format_item = function(item)
+        local scope = State().scope(item)
+        if not scope then return item end
+        return ("%s%s  (%d include, %d exclude)"):format(
+          item == context.scope and "→ " or "  ",
+          item,
+          #scope.include,
+          #scope.exclude
+        )
+      end,
+    }, function(choice)
       if same_context(context, false) then M.use(choice) end
     end)
     return

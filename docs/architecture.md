@@ -150,3 +150,27 @@ output hit still bypasses the index entirely.
 See [current checks](validation.md#current-checks) for the worker, storage
 and search regression tests. The [reference behavior](reference-behavior.md)
 describes the pinned predecessor used for comparison.
+
+## Lookup, cancellation and recovery
+
+Large literal include sets have separate project-relative and external
+indexes. A local match checks its component prefixes. Outside the project,
+every admitting prefix supplies a possible exclusion base. One veto wins.
+The explorer uses a sorted lower bound for descendant regions and prefix
+lookups for ancestors. A glob contributes only its literal search boundary.
+Exact file decisions still use the shared matcher. Directory probes and
+realpath identities are reused within one database lookup only.
+
+An asynchronous preparation owns a private directory and a captured
+context. Another preparation for a different context supersedes the process.
+A late exit removes its own files and completes its callback once. Only the
+latest worker can update the displayed outcome. Explicit cancellation also
+ends startup waiting and suppresses automatic replay of that request.
+A completed filter must pass context and generation checks before delivery.
+The status snapshot rechecks stamps without parsing the database.
+
+Repeated persisted selections keep their revision and avoid redundant
+reloads. An external refresh still announces the new state. Dirty sessions
+retain their retry path. A refused scope import checks for an overlay before
+changing running configuration. The state schema and activation markers
+are unchanged.

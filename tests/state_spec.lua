@@ -45,6 +45,22 @@ describe("scoper.state", function()
 
   ---------------------------------------------------------------------------
   describe("add_paths / remove_paths", function()
+    it("preserves absolute literal bracket includes under the project across reloads", function()
+      local root = Path.normalize(data_root .. "/project")
+      local literal = root .. "/lib[ab]"
+      vim.fn.mkdir(literal, "p")
+      State.load({ root = root })
+      State.set_enabled(true)
+      assert.equals(1, State.add_paths(literal .. "/*.cpp"))
+      State.reload()
+      assert.is_true(State.is_in_scope("lib[ab]/a.cpp"))
+      assert.is_false(State.is_in_scope("liba/a.cpp"))
+      assert.equals(1, State.remove_paths(literal .. "/*.cpp"))
+      assert.equals(1, State.add_paths("lib[ab]/*.cpp"))
+      assert.is_true(State.is_in_scope("liba/a.cpp"))
+      assert.is_false(State.is_in_scope("lib[ab]/a.cpp"))
+    end)
+
     it("adds a path to the active scope's include list", function()
       assert.equals(1, State.add_paths("src"))
       assert.are.same({ "src" }, State.active_scope().include)
