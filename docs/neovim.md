@@ -215,8 +215,9 @@ selection. The choices expire if the project or scope changes. Press `r` to
 refresh this snapshot, `q` or Esc to close it. See `:help scoper`.
 
 A running worker shows elapsed milliseconds. Press `x` while it runs to
-cancel preparation. This leaves already running clients attached. Retry
-with `:ScoperLspReload` after generating a complete database. A stale result
+cancel preparation and its queued refresh. Running clients stay attached.
+Later edits can schedule a new preparation. After regenerating a complete
+database, retry with `:ScoperLspReload`. A stale result
 means the source or the cached object changed. During an incomplete write,
 automatic refresh keeps attached clients running and reports the error.
 A manual reload can still fall back to unfiltered discovery.
@@ -479,7 +480,10 @@ clangd may run matching drivers.
 | `"prepare"` | Wait for preparation before attaching through `vim.lsp.enable()`. Failure or timeout leaves the buffer unattached and reports the reason. The default `lsp.prepare_timeout_ms` is 5000. |
 
 See [worker selection](#standalone-companion-and-shared-state) for the CLI
-and headless Neovim options.
+and headless Neovim options. With `"prepare"`, a large cold database can
+exceed the five-second default. Check the worker time in `:ScoperShow`,
+set `lsp.prepare_timeout_ms` above the measured cold time and retry with
+`:ScoperLspReload`. A cached result needs no worker. [Benchmark method](cdb-performance.md)
 
 By default, Scoper watches the directory containing the selected database
 so it can detect a build tool replacing the file. It also checks the file
@@ -792,9 +796,10 @@ Neovim selects a worker for background database jobs in this order.
 
 The selected executable must report protocol 1 and the `cdb.worker.v2`
 capability in `scoper version --json`. This ensures that both command forms
-are validated before reusing records. A new CLI still accepts v1 jobs. If the selected binary is missing or
-incompatible, Neovim uses its headless worker. Picker row matching always
-runs inside the editor.
+are validated before reusing records. A new CLI still accepts v1 jobs.
+Neovim probes again after an executable update. If the binary is missing,
+incompatible or replaced during the probe, Neovim uses its headless worker.
+Picker row matching always runs inside the editor.
 
 Run [`scoper doctor --json`](interface.md#diagnose-state-problems) to inspect the state paths and any migration markers.
 The CLI and plugin normally share project state. If they disagree, compare

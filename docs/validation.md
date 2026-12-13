@@ -180,8 +180,30 @@ Run reference and candidate on the same host/filesystem with equivalent fixtures
 ## Large mixed workspaces and real workers
 
 [Reproduce the paired scale runs](scale.md) with a separate baseline checkout.
-`tests/worker_process_spec.lua` starts a headless child with the production
-worker. A file barrier after publication controls delivery across scope,
-build and project changes and explicit cancellation. The CLI workflow checks
+The [compilation database matrix](cdb-performance.md) measures both worker
+hosts through a database-dependent clangd diagnostic.
+
+`tests/worker_process_spec.lua` starts real headless children. File barriers
+pause after a source read, before publication and before exit. Tests rewrite
+an open database, replace a closed one, race independent publishers, cancel
+a staged write and close the parent editor. Other cases change scope, build
+or project before callback delivery. The CLI workflow checks
 the final persisted winner and all four visible membership decisions after
 a versioned write race.
+
+## Live clangd check
+
+Run from the checkout with absolute paths to trusted executables. The second
+command requires a freshly built companion.
+
+```sh
+nvim --headless --noplugin -u NONE -i NONE -l validation/clangd_lifecycle.lua /path/to/clangd
+nvim --headless --noplugin -u NONE -i NONE -l validation/clangd_lifecycle.lua /path/to/clangd /path/to/scoper
+```
+
+The fixture starts two clients with `vim.lsp.enable()` and waits for diagnostics
+controlled by the selected compiler flags. It checks the filtered rows,
+switches Debug to Release and verifies one new client, a stable sibling
+client and no restart on an unchanged automatic refresh. Each build launches
+one worker. The Neovim 0.13 Linux and Windows jobs run both commands when
+the system clangd executable is installed.

@@ -87,6 +87,11 @@ To exercise the freshly built CLI as Neovim’s worker, set `SCOPER_EXECUTABLE` 
 SCOPER_EXECUTABLE="$PWD/scoper" nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
 ```
 
+For a larger comparison, the [compilation database benchmark](docs/cdb-performance.md)
+covers 10,000 to 500,000 commands, both workers and a real clangd diagnostic.
+The [live client check](docs/validation.md#live-clangd-check) also switches
+builds with another project open.
+
 ## Where to start in the code
 
 Neovim loads the shared modules from `lua/scoper/`. The standalone CLI runs those same files with its own filesystem, JSON and process services. When adding a shared module used by the CLI, include it in `SHARED` in the build script so it ships in the executable. [CLI entry point](cli/main.lua) · [Build script](scripts/build.py)

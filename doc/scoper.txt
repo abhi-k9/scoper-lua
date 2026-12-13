@@ -45,7 +45,8 @@ Scope management                                             *scoper-scopes*
     Explain the current file or a supplied path. Show opens an interactive
     snapshot. s switches scope, a adds paths, d removes paths, e excludes,
     t toggles, b chooses a build, f finds, g greps and r refreshes the view.
-    x cancels a running preparation. q or Esc closes the panel.
+    x cancels running preparation and its queued refresh. Existing clients
+    stay attached. Retry with :ScoperLspReload. q or Esc closes the panel.
 
 :ScoperFind                                                    *:ScoperFind*
 :ScoperGrep [query]                                            *:ScoperGrep*
@@ -59,7 +60,8 @@ Build selection                                               *scoper-build*
 :ScoperDatabase[!] [path]                                  *:ScoperDatabase*
     Select a directory or a JSON file for the project. Omitting the path
     opens the panel. ! clears the saved choice. Use b in the panel to pick
-    another build. Selection survives a scope switch.
+    another build. Selection survives a scope switch. Each relative file
+    uses its own command directory. Duplicate commands keep source order.
 
 :ScoperLspReload                                          *:ScoperLspReload*
     Refresh managed clangd after a rebuild or cancellation. An automatic

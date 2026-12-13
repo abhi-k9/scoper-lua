@@ -95,7 +95,11 @@ modes the directory is null and the argument list is empty.
 When the CLI reads records to produce a copy, each `directory` must be an
 absolute path native to the current platform. Relative `file` values resolve
 against that directory. A malformed record can fail the whole job even
-outside the active scope. On failure, check the diagnostic before choosing
+outside the active scope. Different builds can name the same file. Preparation
+retains all matching commands in input order, including distinct `arguments`,
+`command` and `output` fields. It leaves the source database untouched.
+
+On failure, check the diagnostic before choosing
 `--fallback`, which may expose the full database to clangd.
 
 When filtering a database of at least 256 KiB, `database prepare` and
