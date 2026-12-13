@@ -82,15 +82,41 @@ local merge = require("scoper.project_config").merge
 local base_options = {}
 local project_documents = {}
 
-local function setup(opts, root, document)
+-- 'autochdir' can change even getcwd(-1, -1). Remember the manual
+-- directory separately so an automatic buffer switch never becomes a project.
+local observed_cwd, automatic_cwd
+local changing = false
+local function transition(fn, ...)
+  -- Keep the guard through delivery of ScoperChanged and LSP callbacks.
+  -- Never leave observation disabled after a user resolver throws.
+  changing = true
+  local ok, a, b = pcall(fn, ...)
+  changing = false
+  if not ok then error(a, 0) end
+  return a, b
+end
+
+local function detach()
+  local previous = package.loaded["scoper.lsp"]
+  if previous then
+    if previous.dispose then
+      previous.dispose()
+    else
+      previous.detach_auto()
+    end
+  end
+end
+
+local function setup(opts, cwd, root, document)
   assert(opts == nil or type(opts) == "table", "Scoper setup options must be a table")
   local Project = require("scoper.project_config")
   local user, user_err = Project.user()
   if not user then vim.notify("Scoper user config: " .. tostring(user_err), vim.log.levels.WARN) end
   local base = merge(merge(vim.deepcopy(defaults), (user or {}).settings or {}), opts or {})
   Project.validate({ version = 1, settings = base.project_config.overrides })
-  State().configure_project(base.project and base.project.root)
-  root = root or State().resolve_root()
+  local resolver = base.project and base.project.root
+  root = root or require("scoper.session").resolve_root(resolver, cwd)
+  State().configure_project(resolver)
   base_options = vim.deepcopy(opts or {})
   local key = require("scoper.path").key(root)
   local err
@@ -111,15 +137,11 @@ local function setup(opts, root, document)
   M.config = merge(effective, base.project_config.overrides or {})
   State().default_excludes = vim.deepcopy(M.config.default_excludes or {})
   State().project_defaults = vim.deepcopy(document)
-  local previous_lsp = package.loaded["scoper.lsp"]
-  if previous_lsp then
-    if previous_lsp.dispose then
-      previous_lsp.dispose()
-    else
-      previous_lsp.detach_auto()
-    end
-  end
-  State().initialize(root)
+  detach()
+  local outcome = State().initialize(root)
+  -- Remember the input, not the cwd after user callbacks. A nested :cd
+  -- remains visible on the next observation even if its event was suppressed.
+  observed_cwd = cwd
   if M.config.lsp and (M.config.lsp.clangd or M.config.lsp.mode) then
     local ok, lsp_err = pcall(function()
       if LSP().configure then
@@ -133,28 +155,76 @@ local function setup(opts, root, document)
       vim.notify("Scoper LSP: initial config failed: " .. tostring(lsp_err), vim.log.levels.WARN)
     end
   end
-  vim.api.nvim_create_autocmd("DirChanged", {
-    group = vim.api.nvim_create_augroup("scoper_dir", { clear = true }),
-    pattern = "global",
-    callback = function()
-      local Path = require("scoper.path")
-      local resolved = State().resolve_root()
-      if Path.key(resolved) ~= Path.key(State().root()) then setup(base_options, resolved) end
-    end,
+  return outcome
+end
+
+local function project_cwd()
+  local cwd = vim.fn.getcwd(-1, -1)
+  if cwd == automatic_cwd then return observed_cwd end
+  automatic_cwd = nil
+  return cwd
+end
+
+local function reconcile(cwd)
+  local Path = require("scoper.path")
+  local state = State()
+  local resolved = state.resolve_root(cwd)
+  if Path.key(resolved) ~= Path.key(state.root()) then return setup(base_options, cwd, resolved) end
+  observed_cwd = cwd
+end
+
+local function observe(event)
+  if changing or not observed_cwd or vim.in_fast_event() then return end
+  -- Neovim can promote :lcd/:tcd to :cd without firing DirChanged. Compare
+  -- raw global strings on access and at idle. Only a change needs a resolver.
+  if event and event.event == "DirChanged" then
+    if event.match == "auto" then
+      automatic_cwd = vim.fn.getcwd(-1, -1)
+      return
+    end
+    if event.match == "global" then automatic_cwd = nil end
+  end
+  local cwd = project_cwd()
+  if observed_cwd == cwd then return end
+  transition(reconcile, cwd)
+  -- A ScoperChanged handler may itself change cwd with events suppressed.
+  -- Allow one follow-up, but never recurse through a pair of fighting hooks.
+  cwd = project_cwd()
+  if cwd ~= observed_cwd then transition(reconcile, cwd) end
+end
+
+local function subscribe()
+  State()._set_project_observer(observe)
+  local group = vim.api.nvim_create_augroup("scoper_dir", { clear = true })
+  vim.api.nvim_create_autocmd({ "DirChanged", "SafeState" }, {
+    group = group,
+    callback = observe,
   })
-  return M.status_snapshot()
 end
 
 function M.setup(opts)
-  return setup(opts)
+  if changing then return M.snapshot() end
+  transition(setup, opts, project_cwd())
+  subscribe()
+  return M.status_snapshot()
 end
 
-function M.reload_project_config(apply_scopes)
+-- Stop following the editor without throwing away the session or its overlays.
+function M.dispose()
+  if changing or not observed_cwd then return end
+  observed_cwd, automatic_cwd = nil, nil
+  State()._set_project_observer(nil)
+  pcall(vim.api.nvim_del_augroup_by_name, "scoper_dir")
+  transition(detach)
+end
+
+local function reload_project_config(apply_scopes)
+  local cwd = project_cwd()
   if (M.config.project_config or {}).enabled == false then
     return false, "project configuration is disabled"
   end
   local Project = require("scoper.project_config")
-  local root = State().resolve_root()
+  local root = State().resolve_root(cwd)
   local document, err = Project.read(root)
   if not document then
     M.project_config_status = { path = Project.path(root), error = err }
@@ -165,7 +235,8 @@ function M.reload_project_config(apply_scopes)
   if apply_scopes and State().has_unsaved(root) then
     return false, "save or recover unsaved scope changes before importing"
   end
-  setup(base_options, root, document)
+  setup(base_options, cwd, root, document)
+  subscribe()
   if apply_scopes then
     local result = State().apply_project_defaults()
     if not result.applied or not result.persisted then
@@ -184,6 +255,11 @@ function M.reload_project_config(apply_scopes)
     integration.reload_clangd({ auto = true })
   end
   return true
+end
+
+function M.reload_project_config(apply_scopes)
+  if changing then return false, "project change in progress" end
+  return transition(reload_project_config, apply_scopes)
 end
 
 function M.export_project_config(overwrite)
@@ -232,8 +308,33 @@ function M.status_snapshot()
   return status
 end
 
+local function reload(opts)
+  local state = State()
+  if observed_cwd then
+    -- Explicit reload also observes resolvers driven by external state. A
+    -- switch has already read the target store. Do not publish a second load
+    -- event, or discard edits made by a listener during that first event.
+    local switched = reconcile(project_cwd())
+    if switched then
+      if not state.snapshot().unsaved then return switched end
+      -- A bang given for the old root cannot consent to losing an unseen
+      -- overlay on the new one. Require a second explicit reload there.
+      return state.reload()
+    end
+  end
+  return state.reload(opts)
+end
+
 function M.reload(opts)
-  local result = State().reload(opts)
+  if changing then
+    return {
+      applied = false,
+      persisted = false,
+      reason = "busy",
+      error = "project change in progress",
+    }
+  end
+  local result = transition(reload, opts)
   if not result.applied then vim.notify("Scoper: " .. result.error, vim.log.levels.WARN) end
   return result
 end
@@ -490,9 +591,11 @@ end
 -- LSP (delegate)
 -- ---------------------------------------------------------------------------
 function M.lsp_reload()
+  observe()
   LSP().reload_clangd()
 end
 function M.clangd_cmd(extra)
+  observe()
   return LSP().clangd_cmd(extra)
 end
 
