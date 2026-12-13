@@ -50,8 +50,11 @@ describe("worker process delivery", function()
       result = out
       return argv
     end
+    -- Keep a late exit from a failed case out of the next case's results.
+    local deliveries = waiting
     Pipeline._filter_async(function(dir, info, _, _, obsolete, _, _, cancelled)
-      waiting[#waiting + 1] = { dir = dir, info = info, obsolete = obsolete, cancelled = cancelled }
+      deliveries[#deliveries + 1] =
+        { dir = dir, info = info, obsolete = obsolete, cancelled = cancelled }
     end, opts)
     Pipeline._worker_cmd = cmd
     assert.is_true(vim.wait(10000, function()
@@ -108,8 +111,21 @@ describe("worker process delivery", function()
     assert.equals("unprepared", Pipeline.status().freshness)
   end)
 
-  it("retries against a replacement while a child has the old database open", function()
+  it("retries an in-place rewrite while a child has the old database open", function()
     local result = start("filter")
+    local cc = root .. "/compile_commands.json"
+    -- Windows permits writes but can deny renames over an open source.
+    database(root, "-DREWRITTEN")
+    vim.fn.writefile({}, result .. ".release")
+    wait_for(1)
+    assert.equals("c++ -DREWRITTEN a.cpp", output(waiting[1].dir)[1].command)
+    assert.equals(3, #vim.json.decode(vim.fn.readfile(cc)[1]))
+    assert.equals(waiting[1].dir, Pipeline.write_filtered_compile_commands())
+    assert.equals("cached", Pipeline.status().reason)
+  end)
+
+  it("retries a same-size atomic source replacement before publication", function()
+    local result = start("publish")
     local cc = root .. "/compile_commands.json"
     local previous = vim.fn.readfile(cc)[1]
     local replacement = previous:gsub("-DOLD", "-DNEW")
