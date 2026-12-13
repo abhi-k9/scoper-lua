@@ -39,6 +39,18 @@ describe("Scoper cooperating state writers", function()
     return vim.json.decode(table.concat(vim.fn.readfile(path), "\n"))
   end
 
+  it("does not republish unchanged selections or invalidate work", function()
+    State.set_database("build")
+    State.set_enabled(true)
+    local version, revision = State.store().version(), State.snapshot().revision
+    assert.equals("unchanged", State.set_database("./build").reason)
+    assert.equals("unchanged", State.set_enabled(true).reason)
+    assert.equals("unchanged", State.clear_active().reason)
+    assert.is_true(State.set_active(State.active_name()))
+    assert.equals(revision, State.snapshot().revision)
+    assert.equals(version, State.store().version())
+  end)
+
   it("allows a first save only when the unread store is absent", function()
     package.loaded["scoper.state"] = nil
     local first = require("scoper.state")

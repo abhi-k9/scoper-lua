@@ -254,6 +254,12 @@ assert(s.last_result().persisted)
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             codes = list(pool.map(writer, range(4)))
         assert sorted(codes) == [0, 3, 3, 3], codes
+        names = ["generated" + str(i) for i in range(4)]
+        saved = json.loads(migrated.read_bytes())
+        includes = saved["scopes"][saved["active"]]["include"]
+        winners = [code == 0 for code in codes]
+        assert [name in includes for name in names] == winners, includes
+        assert invoke("scope", "match", *(name + "/x.cpp" for name in names))["matches"] == winners
         check_extensions()  # CLI publication after the editor
 
         selected = project / "commands with spaces.json"

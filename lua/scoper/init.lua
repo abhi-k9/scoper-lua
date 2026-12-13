@@ -160,6 +160,11 @@ function M.reload_project_config(apply_scopes)
     M.project_config_status = { path = Project.path(root), error = err }
     return false, err
   end
+  -- Refusing an import must leave the running picker, database and LSP
+  -- configuration intact, including an overlay saved on a previous visit.
+  if apply_scopes and State().has_unsaved(root) then
+    return false, "save or recover unsaved scope changes before importing"
+  end
   setup(base_options, root, document)
   if apply_scopes then
     local result = State().apply_project_defaults()

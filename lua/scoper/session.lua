@@ -195,10 +195,21 @@ local function new(options)
     return M.load(opts)
   end
 
+  function M.has_unsaved(project)
+    local path = Store.open(project, fresh_state, options).path()
+    return (store and store.path() == path and dirty) or unsaved[path] ~= nil
+  end
+
   function M.initialize(next_root)
     next_root = next_root and Path.absolute(next_root, Path.cwd()) or M.resolve_root()
     local next_store = Store.open(next_root, fresh_state, options)
-    if store and store.path() == next_store.path() then return M.last_result() end
+    if
+      store
+      and store.path() == next_store.path()
+      and (dirty or store.activation == next_store.activation)
+    then
+      return M.last_result()
+    end
     if store and dirty then
       unsaved[store.path()] = { state = M.state, store = store, result = result }
     end
@@ -316,10 +327,23 @@ local function new(options)
     return M.state.database_path
   end
 
+  local function unchanged(equal)
+    return equal
+      and not dirty
+      and store
+      and not store.error()
+      and store.version()
+      and not store.version():match("^missing:")
+  end
+
   function M.set_database(path)
     assert(path == nil or type(path) == "string", "database selection must be a path or nil")
     local refreshed = sync()
-    M.state.database_path = path and path ~= "" and Path.absolute(path, M.root()) or nil
+    local next_path = path and path ~= "" and Path.absolute(path, M.root()) or nil
+    if unchanged(next_path == M.database()) then
+      return refuse_after_sync(refreshed, "unchanged")
+    end
+    M.state.database_path = next_path
     M.save()
     return fire_change("database", { "database" }, refreshed)
   end
@@ -459,6 +483,7 @@ local function new(options)
     local refreshed = sync()
     local scope = M.active_scope()
     if not scope then return refuse_after_sync(refreshed, "missing_scope") end
+    if unchanged(#scope.include == 0) then return refuse_after_sync(refreshed, "unchanged") end
     scope.include = {}
     M.save()
     return fire_change(nil, nil, refreshed)
@@ -513,12 +538,18 @@ local function new(options)
       local err = "no such scope"
       return false, err, refuse_after_sync(refreshed, "missing_scope", err)
     end
+    if unchanged(M.active_name() == name) then
+      return true, nil, refuse_after_sync(refreshed, "unchanged")
+    end
     M.state.active = name
     M.save()
     return true, nil, fire_change(nil, nil, refreshed)
   end
 
   local function set_enabled(on, refreshed)
+    if unchanged(M.state.enabled == (on == true)) then
+      return refuse_after_sync(refreshed, "unchanged")
+    end
     M.state.enabled = on == true
     M.save()
     return fire_change("enabled", { "enabled" }, refreshed)
