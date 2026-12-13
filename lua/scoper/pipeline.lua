@@ -21,7 +21,7 @@ function M.resolve(context)
   if selected then
     opts.path, opts.resolver = selected, nil
   end
-  context = context or State.snapshot()
+  if opts.resolver then context = context or State.snapshot() end
   local ok, result =
     pcall(Database.resolve, State.root(), opts, context, (config().lsp or {}).mode == nil)
   local selection = ok and result

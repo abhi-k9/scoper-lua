@@ -15,6 +15,35 @@ describe("shared scope query plans", function()
     vim.fn.delete(root, "rf")
   end)
 
+  it("checks all external bases and both ancestor directions with many roots", function()
+    local entries = { "../outside/lib", "../outside", "src/nested", "z?/other" }
+    for i = 1, 40 do
+      entries[#entries + 1] = "vendor" .. i
+    end
+    local scope = { include = entries, exclude = { "/lib/skip.c", "/other.c" } }
+    local match = Scope.compile(scope, root)
+    for _, path in ipairs({
+      "../outside/lib/skip.c",
+      "../outside/lib/other.c",
+      "../outside/lib/ok.c",
+      "../outsider/lib/ok.c",
+      "src/nested/file",
+      "src/notnested/file",
+    }) do
+      assert.equals(Scope.explain(scope, root, path).matched, match(path), path)
+    end
+    -- A rootless glob makes every subtree potentially eligible.
+    assert.is_false(Scope.excluded_directory_matcher(scope, root)("unrelated"))
+    table.remove(entries, 4)
+    local prune = Scope.excluded_directory_matcher(scope, root)
+    assert.is_false(prune("src"))
+    assert.is_false(prune("src/nested/child"))
+    assert.is_true(prune("src/nested-other"))
+    assert.is_true(prune("sr"))
+    assert.is_false(prune("vendor1"))
+    assert.is_true(prune("vendor10a"))
+  end)
+
   it("explains the external include whose relative exclusion wins", function()
     local scope = { include = { "../outside", "../outside/lib" }, exclude = { "/skip.c" } }
     local path = root .. "/outside/lib/skip.c"

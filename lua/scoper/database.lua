@@ -3,13 +3,13 @@ local Host = require("scoper.host")
 local Path = require("scoper.path")
 local M = {}
 
-local function inspect_candidate(path, root)
+local function inspect_candidate(path, root, stat)
   assert(type(path) == "string" and path ~= "", "database path must be a nonempty string")
   local full = Path.absolute(path, root)
-  local st = Host.uv.fs_stat(full)
+  local st = stat(full)
   if st and st.type == "directory" then
     full = Path.absolute("compile_commands.json", full)
-    st = Host.uv.fs_stat(full)
+    st = stat(full)
   end
   return full, st and st.type == "file"
 end
@@ -22,7 +22,7 @@ function M.resolve(root, opts, context, legacy)
     explicit, reason = opts.resolver(Host.copy(context)), "resolver"
   end
   if explicit ~= nil and explicit ~= false then
-    local path, is_file = inspect_candidate(explicit, root)
+    local path, is_file = inspect_candidate(explicit, root, Host.uv.fs_stat)
     return {
       path = is_file and path or nil,
       requested = path,
@@ -74,11 +74,19 @@ function M.resolve(root, opts, context, legacy)
   )
   assert(#candidates <= 256, "too many database candidates (maximum 256)")
   local checked, found, seen = {}, {}, {}
+  -- Directory and file forms often converge on the same path. Cache misses
+  -- as well as hits, but only within this operation: a build can appear later.
+  local stats, identities = {}, {}
+  local function stat(path)
+    if stats[path] == nil then stats[path] = Host.uv.fs_stat(path) or false end
+    return stats[path]
+  end
   for _, candidate in ipairs(candidates) do
-    local path, is_file = inspect_candidate(candidate, root)
+    local path, is_file = inspect_candidate(candidate, root, stat)
     checked[#checked + 1] = path
     if is_file then
-      local key = Path.key(Host.uv.fs_realpath(path) or path)
+      local key = identities[path] or Path.key(Host.uv.fs_realpath(path) or path)
+      identities[path] = key
       if not seen[key] then
         found[#found + 1], seen[key] = path, true
       end

@@ -32,28 +32,27 @@ local function include_region(entry, root, brackets)
   return Path.absolute(prefix == "" and "." or prefix, root), pattern:sub(#prefix + 1)
 end
 
--- Inside the project, all admitting literal includes share one exclusion
--- base. For large lists look up component-boundary prefixes instead of
--- comparing every root with every candidate. Outside, overlapping roots
--- still need separate exclusion checks relative to each admitting include.
-local function project_include_index(dirs, project)
-  if #dirs < 16 then return nil end
-  local roots = {}
-  for _, dir in ipairs(dirs) do
-    if Path.key_under(project, dir) then
-      return function()
-        return true
-      end
+-- For large literal lists, visit only roots on component boundaries of
+-- the candidate. A filesystem root includes its slash in the comparison key.
+-- A visitor can veto an external path relative to any admitting ancestor.
+local function literal_match(roots, key, visit)
+  local found = false
+  for slash in key:gmatch("()/") do
+    local root = key:sub(1, slash - 1)
+    if slash == 1 or (Path.is_windows and slash == 3 and root:match("^%a:$")) then
+      root = key:sub(1, slash)
     end
-    if Path.key_under(dir, project) then roots[Path.relative_under(dir, project)] = true end
-  end
-  return function(rel)
-    if roots[rel] then return true end
-    for slash in rel:gmatch("()/") do
-      if roots[rel:sub(1, slash - 1)] then return true end
+    if roots[root] and root ~= key then
+      if not visit then return true end
+      if not visit(key, Path.relative_under(key, root)) then return false, true end
+      found = true
     end
-    return false
   end
+  if roots[key] then
+    if visit and not visit(key, key:match("[^/]+$") or ".") then return false, true end
+    return true
+  end
+  return found
 end
 
 local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
@@ -81,7 +80,13 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
       if names then names[dirs[#dirs]] = entry end
     end
   end
-  local indexed = not trace and project_include_index(dirs, cwd_key)
+  local indexed
+  if not trace and #dirs >= 16 then
+    indexed = {}
+    for _, dir in ipairs(dirs) do
+      indexed[dir] = true
+    end
+  end
   -- A **/literal/** exclusion matches a complete directory component with a
   -- following slash. A final file of the same name remains eligible. Compile
   -- all other patterns through the general glob matcher.
@@ -135,8 +140,14 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
     -- Inside the project every include shares the same exclusion base. Outside,
     -- an exclusion relative to ANY admitting include wins, regardless of order.
     local included = false
-    if indexed and project_rel then
-      if indexed(project_rel) then return allowed(key, project_rel) end
+    if indexed then
+      local veto
+      included, veto = literal_match(indexed, key, not project_rel and #excludes > 0 and allowed)
+      if veto then return false end
+      if included then
+        if project_rel then return allowed(key, project_rel) end
+        if #excludes == 0 then return true end
+      end
     else
       for _, d in ipairs(dirs) do
         if Path.key_under(key, d) then
@@ -236,7 +247,25 @@ function M.excluded_directory_matcher(scope, root, enabled)
       regions[#regions + 1], seen[region] = region, true
     end
   end
-  local matches = M.compile({ include = {}, exclude = scope.exclude or {} }, root)
+  -- A sorted lower bound finds a descendant without building every possible
+  -- ancestor string (quadratic space for one deeply nested include).
+  local large = #regions >= 16
+  if large then table.sort(regions) end
+  local function has_descendant(directory)
+    local prefix = directory .. "/"
+    local lo, hi = 1, #regions + 1
+    while lo < hi do
+      local mid = math.floor((lo + hi) / 2)
+      if regions[mid] < prefix then
+        lo = mid + 1
+      else
+        hi = mid
+      end
+    end
+    return regions[lo] and regions[lo]:sub(1, #prefix) == prefix
+  end
+  local matches = #(scope.exclude or {}) > 0
+    and M.compile({ include = {}, exclude = scope.exclude }, root, true)
   local descendants = {}
   for _, pattern in ipairs(scope.exclude or {}) do
     if pattern:sub(-3) == "/**" then
@@ -248,16 +277,17 @@ function M.excluded_directory_matcher(scope, root, enabled)
     local directory = key(path)
     -- Outside-root exclusion bases depend on which include admitted each file.
     if directory == root_key or not Path.key_under(directory, root_key) then return false end
-    if not matches(path) then return true end
+    if matches and not matches(directory) then return true end
     -- Match the trailing slash itself against the original /** pattern.
     -- Trimming vendor/** to vendor would also hide nested vendor directories.
     if #descendants > 0 then
-      local rel = Path.relative(directory, root_key)
+      local rel = Path.relative_under(directory, root_key)
       for _, excludes in ipairs(descendants) do
         if excludes(directory .. "/", rel .. "/") then return true end
       end
     end
     if #regions == 0 then return false end -- empty includes admit everything
+    if large then return not (literal_match(seen, directory) or has_descendant(directory)) end
     for _, region in ipairs(regions) do
       if Path.key_under(directory, region) or Path.key_under(region, directory) then
         return false
