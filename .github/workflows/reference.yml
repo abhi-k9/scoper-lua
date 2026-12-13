@@ -163,6 +163,30 @@ jobs:
         env:
           SCOPER_EXECUTABLE: ${{ steps.tools.outputs.cli }}
         run: *strict-publication
+      - name: Exercise real clangd startup and project isolation when installed
+        if: matrix.neovim == 'v0.13.0' && (runner.os == 'Windows' || runner.os == 'Linux')
+        shell: python
+        env:
+          COMPANION: ${{ steps.tools.outputs.cli }}
+        run: |
+          import os
+          from pathlib import Path
+          import subprocess
+
+          # Use only an installed system tool. Do not search the checkout or
+          # install a compiler toolchain as a prerequisite for plugin tests.
+          if os.name == "nt":
+              clangd = Path(os.environ["ProgramFiles"]) / "LLVM/bin/clangd.exe"
+          else:
+              clangd = Path("/usr/bin/clangd")
+          if not clangd.is_file():
+              print("::notice::No system clangd installed, skipping live client checks")
+          else:
+              subprocess.run([clangd, "--version"], check=True)
+              command = ["nvim", "--headless", "--noplugin", "-u", "NONE", "-i",
+                         "NONE", "-l", "validation/clangd_lifecycle.lua", clangd]
+              for args in ([], [os.environ["COMPANION"]]):
+                  subprocess.run(command + args, check=True, timeout=90)
       # Run the adapter and comparative benchmarks once, with the same runtime
       # and runner for both revisions. Other platforms exercise correctness.
       - name: Set up Node for Fresh prompt tests
