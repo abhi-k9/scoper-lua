@@ -392,3 +392,45 @@ describe("include-aware directory markers", function()
     assert.is_true(ok, err)
   end)
 end)
+
+describe("query compilation and membership", function()
+  it("resolves identical bracket entries once without dropping duplicate diagnostics", function()
+    local root = Path.normalize(vim.fn.tempname())
+    local dir = root .. "/[lib] $ SDK"
+    vim.fn.mkdir(dir, "p")
+    local glob = dir .. "/**/*.cpp"
+    local first, calls = Path.first_glob, 0
+    Path.first_glob = function(path)
+      calls = calls + 1
+      return first(path)
+    end
+    local ok, query = pcall(Scope.query, {
+      include = { glob, glob, "gone", "gone" },
+      exclude = { "other/gen/**" },
+    }, root, true)
+    Path.first_glob = first
+    vim.fn.delete(root, "rf")
+    assert.is_true(ok)
+    assert.equals(1, calls)
+    assert.same({ "gone", "gone" }, query.missing)
+    assert.same({ dir }, query.roots)
+    local path = dir .. "/src/one.cpp"
+    assert.equals(1, select("#", query.matches(path)))
+    assert.is_true(query.matches(path))
+    assert.is_false(query.matches(dir .. "/src/one.c"))
+  end)
+
+  it("checks literal first directories against each admitting ancestor", function()
+    local root = Path.normalize(vim.fn.tempname())
+    local match = Scope.compile({
+      include = { "src", "../outside", "../outside/lib" },
+      exclude = { "src/gen/**", "cache/private/**" },
+    }, root)
+    assert.is_true(match("src/gen"))
+    assert.is_false(match("src/gen/deep/x"))
+    assert.is_true(match("src/cache/private/x"))
+    assert.is_false(match("../outside/lib/cache/private/deep/file.cpp"))
+    assert.is_true(match("../outside/lib/cache/private2/file.cpp"))
+    assert.is_true(Path.exclude_matcher("cache/private/**")("", "/cache/private/sub/file"))
+  end)
+end)

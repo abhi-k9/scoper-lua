@@ -487,7 +487,12 @@ local function rel_matcher(pat, anchored)
       return false
     end
   end
+  -- A relative glob with a literal first directory cannot match any
+  -- ancestor on another branch. Avoid constructing and testing each prefix
+  -- there. Keep absolute subjects on the general path (it skips leading /).
+  local first = trimmed:match("^([%w_.-]+/)")
   return function(rel)
+    if first and rel:sub(1, 1) ~= "/" and rel:sub(1, #first) ~= first then return false end
     if full:match(rel) ~= nil then return true end
     local prefix
     for seg in rel:gmatch("[^/]+") do

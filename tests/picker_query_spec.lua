@@ -175,4 +175,71 @@ describe("shared scope queries in pickers", function()
     assert.equals("src/inc/one.h:1:1:needle", opts.fn_transform("src/inc/one.h:1:1:needle", {}))
     assert.equals("src/inc/one.h:1:1:needle", seen)
   end)
+
+  it("filters raw rg fields before decoration and defers unfamiliar rows to fzf-lua", function()
+    State.add_paths("src/**/*.h")
+    local parsed = {}
+    package.loaded["fzf-lua.path"] = {
+      entry_to_file = function(line, opts)
+        assert.equals(Path.normalize(root .. "/project"), opts.cwd)
+        table.insert(parsed, line)
+        return { path = "src/other.c" }
+      end,
+    }
+    package.loaded["fzf-lua.make_entry"] = {
+      file = function(line)
+        return line
+      end,
+    }
+    local transform = Pickers._fzf_transform(Pickers._context(), true)
+    local function color(path)
+      return "\27[0m\27[35m" .. path .. "\27[0m:\27[0m\27[32m2\27[0m:\27[0m5\27[0m:hit:9:7:"
+    end
+    local row = color("src/[lib] $SDK/one.h")
+    State.clear_active()
+    assert.equals(row, transform(row, {}))
+    assert.is_nil(transform(color("src/two.c"), {}))
+    local fallback = {
+      "src/inc/one.h:1:1:x",
+      color("src/a:b.h"),
+      color("~/src/a.h"),
+      color("src/\226\128\130icon.h"),
+    }
+    for _, line in ipairs(fallback) do
+      assert.is_nil(transform(line, {}))
+    end
+    assert.same(fallback, parsed)
+  end)
+
+  it("keeps quickfix positions and only reads adjacent buffer names once", function()
+    State.add_paths("src/**/*.h")
+    local get, set = vim.fn.getqflist, vim.fn.setqflist
+    local name, cmd = vim.api.nvim_buf_get_name, vim.api.nvim_cmd
+    local names, rows, result = {}, {}
+    for i, buf in ipairs({ 1, 1, 2, 2, 0, 1 }) do
+      rows[i] = { bufnr = buf, lnum = i }
+    end
+    vim.fn.getqflist = function()
+      return rows
+    end
+    vim.fn.setqflist = function(_, _, opts)
+      result = opts.items
+    end
+    vim.api.nvim_buf_get_name = function(buf)
+      names[#names + 1] = buf
+      return buf == 1 and "src/inc/one.h" or "src/two.c"
+    end
+    vim.api.nvim_cmd = function() end
+    local ok, err = pcall(Pickers.grep, "needle")
+    vim.fn.getqflist, vim.fn.setqflist = get, set
+    vim.api.nvim_buf_get_name, vim.api.nvim_cmd = name, cmd
+    assert.is_true(ok, tostring(err))
+    assert.same({ 1, 2, 1 }, names)
+    assert.same(
+      { 1, 2, 5, 6 },
+      vim.tbl_map(function(item)
+        return item.lnum
+      end, result)
+    )
+  end)
 end)
