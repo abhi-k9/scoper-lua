@@ -67,9 +67,19 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
   -- Only single-path explanations need the original rule spellings. Keep the
   -- membership index and allocation-free predicate for bulk callers.
   local names = trace and {}
-  for _, entry in ipairs(includes) do
+  -- Repeated input must still appear in missing-root diagnostics. Reuse
+  -- the first bracket decision and predicate for identical query entries.
+  local resolved = on_region and {}
+  local function add_include(entry)
+    if resolved and resolved[entry] then
+      on_region(entry, resolved[entry])
+      return
+    end
     local region, pattern = include_region(entry, cwd, brackets)
-    if on_region then on_region(entry, region) end
+    if on_region then
+      resolved[entry] = region
+      on_region(entry, region)
+    end
     if pattern then
       local base = Path.fold(canonical(region))
       local prefix = base:sub(-1) == "/" and base or base .. "/"
@@ -79,6 +89,9 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
       dirs[#dirs + 1] = Path.fold(canonical(region))
       if names then names[dirs[#dirs]] = entry end
     end
+  end
+  for _, entry in ipairs(includes) do
+    add_include(entry)
   end
   local indexed, project, all_project
   if not trace and #dirs >= 16 then
@@ -138,8 +151,7 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
     return true
   end
 
-  local function match_absolute(path)
-    local key = Path.fold(canonical(path))
+  local function match_key(key)
     local project_rel = Path.key_under(key, cwd_key) and Path.relative_under(key, cwd_key)
     if unrestricted_includes then return allowed(key, project_rel or key) end
 
@@ -182,11 +194,28 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
     return included
   end
 
-  if already_absolute then return match_absolute end
-  local base_cache = {}
-  return function(path)
-    return match_absolute(Path.absolute(path, cwd, nil, base_cache))
+  if already_absolute then
+    return function(path)
+      return match_key(Path.fold(canonical(path)))
+    end
   end
+  local base_cache = {}
+  local function key_for(path)
+    return Path.fold(canonical(Path.absolute(path, cwd, nil, base_cache)))
+  end
+  local function matches(path)
+    return match_key(key_for(path))
+  end
+  -- Query adapters may need the same comparison key for additional filters.
+  -- Keep compile() and the public predicate single-valued.
+  if on_region then
+    return matches,
+      function(path)
+        local key = key_for(path)
+        return match_key(key), key
+      end
+  end
+  return matches
 end
 
 function M.compile(scope, cwd, already_absolute, brackets)
@@ -349,13 +378,14 @@ function M.query(scope, root, enabled)
   end
   -- Resolve each include once so a bracket directory appearing or disappearing
   -- mid-query cannot change the search boundary independently of the matcher.
-  local matches = compile(scope, root, false, nil, add_root)
+  local matches, matches_with_key = compile(scope, root, false, nil, add_root)
   if #includes == 0 then add_root(".", Path.absolute(".", root)) end
   return {
     roots = roots,
     restricted = true,
     in_scope = matches,
     matches = matches,
+    _matches_with_key = matches_with_key,
     excludes = Platform.copy(scope.exclude or {}),
     missing = missing,
   }
