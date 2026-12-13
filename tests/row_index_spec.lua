@@ -84,6 +84,33 @@ describe("cross-scope compilation index", function()
     assert.equals("[" .. table.concat(wanted, ",") .. "]", contents(result))
   end)
 
+  it("decodes and validates repeating escaped native directories once per scan", function()
+    local commands = {}
+    for i = 1, 20 do
+      local dir = root .. "/build " .. i % 2
+      commands[i] = vim.json.encode({ directory = dir, command = "cc", file = "x.c" })
+    end
+    local bytes = ("[" .. table.concat(commands, ",") .. "]"):gsub("/build ", "\\/build ")
+    assert(Util.atomic_write(cc, { bytes }))
+    local host = require("scoper.host")
+    local decode, normalize, decoded, normalized = host.json.decode, Path.normalize, 0, 0
+    host.json.decode = function(...)
+      decoded = decoded + 1
+      return decode(...)
+    end
+    Path.normalize = function(...)
+      normalized = normalized + 1
+      return normalize(...)
+    end
+    local ok, encoded, kept = pcall(Records.encode_file, cc, nil, true)
+    host.json.decode, Path.normalize = decode, normalize
+    assert.is_true(ok, encoded)
+    assert.equals(20, kept)
+    assert.equals(2, decoded)
+    assert.equals(2, normalized)
+    assert.are.same(vim.json.decode(bytes), vim.json.decode(encoded))
+  end)
+
   it("rejects corruption past the first verification chunk and repairs it on retry", function()
     local write = Util.atomic_write
     Util.atomic_write = function(path, lines, create_only)

@@ -125,6 +125,7 @@ end
 
 local M = {}
 local CHUNK = 256 * 1024
+local DIRECTORY_LIMIT, TOKEN_LIMIT = 16, 4096
 -- Avoid keeping a table of all retained strings alive while assembling a
 -- dense database. Both readers share the exact same array framing.
 local has_buffer, Buffer = pcall(require, "string.buffer")
@@ -183,7 +184,10 @@ function M.encode_file(path, classify, require_native, remember)
     pos = pos + 1
     local append, finish = M.writer()
     local total, directories, cached = 0, {}, 0
-    local last_directory
+    -- Direct CLI preparation additionally requires native absolute paths.
+    -- Validate each recurring decoded directory once, including extensions.
+    local native_dirs = require_native and {}
+    local validated, last_directory = 0, nil
     if nonspace() ~= "]" then
       while true do
         local fields, limit = flat:match(data, pos)
@@ -199,7 +203,7 @@ function M.encode_file(path, classify, require_native, remember)
             directory = path_text(token)
             -- Windows generators often emit the same escaped directory in
             -- every row. Bound both key count and size for unusual inputs.
-            if cached < 16 and #token <= 4096 then
+            if cached < DIRECTORY_LIMIT and #token <= TOKEN_LIMIT then
               directories[token], cached = directory, cached + 1
             end
           end
@@ -224,13 +228,20 @@ function M.encode_file(path, classify, require_native, remember)
           not entry.file:find("\0", 1, true) and not entry.directory:find("\0", 1, true),
           "NUL in compilation path"
         )
-        if require_native and entry.directory ~= last_directory then
+        if
+          native_dirs
+          and entry.directory ~= last_directory
+          and not native_dirs[entry.directory]
+        then
           last_directory = entry.directory
           local dir = Path.normalize(entry.directory)
           assert(
             Path.is_absolute(dir) and (Path.is_windows or not dir:match("^[/\\][/\\]")),
             "compilation directory needs a native absolute path: " .. dir
           )
+          if validated < DIRECTORY_LIMIT and #entry.directory <= TOKEN_LIMIT then
+            native_dirs[entry.directory], validated = true, validated + 1
+          end
         end
         -- Validate before filtering. A malformed row outside the active scope
         -- must still fail preparation and leave the last published output usable.
