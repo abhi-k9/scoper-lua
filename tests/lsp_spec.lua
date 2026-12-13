@@ -818,6 +818,17 @@ describe("scoper.lsp clangd config", function()
     assert.is_false(vim.tbl_contains(other, "--compile-commands-dir=/cache/x"))
   end)
 
+  it("does not apply a previous project's command before the new one is ready", function()
+    local other = Path.normalize(p.data .. "/other")
+    vim.fn.mkdir(other, "p")
+    local build_flag = "--compile-commands-dir=" .. p.root .. "/build"
+    lsp._apply({ "clangd", build_flag })
+    State.initialize(other)
+    assert.is_false(vim.tbl_contains(spawn(other).cmd, build_flag))
+    assert.is_false(vim.tbl_contains(spawn(nil).cmd, build_flag))
+    assert.is_nil(lsp.status().effective)
+  end)
+
   it("keeps the native clangd working directory and honors an explicit override", function()
     -- Ask this editor's argv launcher what it would pass to the transport.
     -- Stop at that boundary so the test needs no installed language server.

@@ -147,7 +147,10 @@ end
 -- time: clangd for this project gets the latest scoped cmd, clangd for
 -- another project's root the plain flags.
 local function spawn(dispatchers, config)
-  local cmd = ours(config.root_dir) and M._cmd or base_clangd_cmd()
+  -- A delayed root callback can reach the global launcher after a project
+  -- switch, before the new database is prepared. Never borrow the old one.
+  local root = Path.key(State.root())
+  local cmd = root == M._cmd_root and ours(config.root_dir) and M._cmd or base_clangd_cmd()
   -- A bare clangd on Windows can resolve to a program in the project
   -- even when it is absent from PATH. Preserve explicit trusted argv.
   if cmd[1] == "clangd" then
@@ -192,7 +195,7 @@ end
 -- vim.lsp.enable()'s if setup() ran before the first vim.lsp.enable()
 -- (autocmds for one event run oldest first).
 function M._apply(cmd)
-  M._cmd = cmd
+  M._cmd, M._cmd_root = cmd, Path.key(State.root())
   if not M._ownership then M._ownership = { cmd = (vim.lsp.config.clangd or {}).cmd } end
   local group = vim.api.nvim_create_augroup("scoper_clangd_cmd", { clear = true })
   if vim.fn.executable(cmd[1]) == 1 then
@@ -448,10 +451,16 @@ function M._start_reload(done, opts)
   end, { selection = selection })
 end
 
+-- Two projects may use the same flags, particularly in native discovery
+-- fallback. Applying a command in one says nothing about the other's clients.
+local function command_key(cmd)
+  return Path.key(State.root()) .. "\0" .. table.concat(cmd, "\0")
+end
+
 -- `cmd` is guaranteed non-nil; `info` describes whether we filtered (and
 -- by how much) or whether we restored the baseline cmd.
 function restart(done, opts, context, cmd, info, changed)
-  local key = table.concat(cmd, "\0")
+  local key = command_key(cmd)
   local root = Path.key(State.root())
   local resume = opts._resume and opts._resume.root == root and opts._resume.buffers
   local clients = our_clients(true)
@@ -586,7 +595,7 @@ function M.apply_initial()
   M._apply(cmd)
   -- Updating the launch configuration does not update running clients. Keep
   -- their last applied command until reload compares and restarts them.
-  if #our_clients() == 0 then M._applied_cmd = table.concat(cmd, "\0") end
+  if #our_clients() == 0 then M._applied_cmd = command_key(cmd) end
   if (require("scoper").config.lsp or {}).startup == "prepare" then return end
   if not stale then return end
   local generation = M._auto_generation
@@ -598,17 +607,21 @@ end
 -- ---------------------------------------------------------------------------
 -- Auto-hook: re-run on every ScoperChanged event. Opt-in from setup().
 -- ---------------------------------------------------------------------------
+local function stop_debounce()
+  if M._timer and not M._timer:is_closing() then
+    M._timer:stop()
+    M._timer:close()
+  end
+  M._timer = nil
+end
+
 function M.detach_auto()
   -- Closing a timer does not cancel a callback already queued on the main
   -- loop. A generation also invalidates that callback and initial refreshes.
   M._auto_generation = (M._auto_generation or 0) + 1
   if M._pending and M._pending.auto then M._pending = false end
   pcall(vim.api.nvim_del_augroup_by_name, "scoper_lsp_auto")
-  if M._timer and not M._timer:is_closing() then
-    M._timer:stop()
-    M._timer:close()
-  end
-  M._timer = nil
+  stop_debounce()
   if M._watcher and not M._watcher:is_closing() then
     M._watcher:stop()
     M._watcher:close()
@@ -621,10 +634,7 @@ function M.attach_auto()
   local generation = M._auto_generation
   local group = vim.api.nvim_create_augroup("scoper_lsp_auto", { clear = true })
   local function debounce()
-    if M._timer and not M._timer:is_closing() then
-      M._timer:stop()
-      M._timer:close()
-    end
+    stop_debounce()
     local timer
     timer = vim.defer_fn(function()
       if M._timer ~= timer or generation ~= M._auto_generation then return end
@@ -774,7 +784,7 @@ local function install_prepare_gate()
           end
           local cmd = cmd_from(dir, info, changed, false, resolved_selection)
           M._apply(cmd)
-          if #our_clients() == 0 then M._applied_cmd = table.concat(cmd, "\0") end
+          if #our_clients() == 0 then M._applied_cmd = command_key(cmd) end
           M._startup = { state = "ready" }
           on_dir(root)
         end, context, selection)
@@ -849,7 +859,12 @@ end
 -- Only cancel background preparation. A restart that has already stopped
 -- clients must finish reattaching their buffers.
 function M.cancel_preparation()
-  if not Pipeline.cancel_workers(true) then return false end
+  local cancelled = Pipeline.cancel_workers(true)
+  if not cancelled and not M._timer then return false end
+  -- Do not let a queued scope edit immediately recreate the cancelled job.
+  -- Future changes still use the existing watcher and debounce generation.
+  stop_debounce()
+  if not cancelled then return true end
   M._preparing = nil
   M._pending = false
   return true
@@ -859,7 +874,7 @@ function M.dispose()
   Pipeline.cancel_workers()
   M.detach_auto()
   M._preparing = nil
-  M._startup, M._cmd = nil, nil
+  M._startup, M._cmd, M._cmd_root = nil, nil, nil
   pcall(vim.api.nvim_del_augroup_by_name, "scoper_clangd_cmd")
   if not M._ownership then return end
   local current = vim.lsp.config.clangd or {}
@@ -893,7 +908,9 @@ function M.status()
   local result = Pipeline.status()
   result.startup = vim.deepcopy(M._startup or { state = "fallback" })
   result.automatic = automatic_enabled(result.mode)
-  result.effective = M._owned_cmd and M._cmd and vim.deepcopy(M._cmd) or nil
+  if M._owned_cmd and M._cmd_root == Path.key(State.root()) then
+    result.effective = vim.deepcopy(M._cmd)
+  end
   return result
 end
 
