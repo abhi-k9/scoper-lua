@@ -111,7 +111,12 @@ function M.filter(job, keep)
     local body = tostring(buffer)
     local function publish()
       if not Util.ensure_directory(Host.dirname(job.index_path)) then return false end
-      return Util.atomic_write(job.index_path, { id, Host.sha256(body), body:sub(1, -2) })
+      return Util.atomic_write(
+        job.index_path,
+        { id, Host.sha256(body), body:sub(1, -2) },
+        false,
+        job.staging_dir
+      )
     end
     local written, installed = pcall(publish)
     if written and installed then return output, count, total, "built" end

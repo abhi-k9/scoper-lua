@@ -99,11 +99,13 @@ function M.ensure_directory(path)
 end
 
 -- ---------------------------------------------------------------------------
--- Write a private sibling to completion before publishing it. For create-only
--- writes, try a hard link first so a concurrent winner keeps its file. Fall
--- back to a same-directory rename on filesystems without hard link support.
-function M.atomic_write(path, lines, create_only)
-  local fd, tmp = Host.uv.fs_mkstemp(path .. ".tmp.XXXXXX")
+-- Publish a private file by link or rename. Background workers can stage
+-- under their own cache job directory for cleanup even after a hard kill.
+-- A nested mount can separate that directory from the destination. In that
+-- case retry with the usual sibling file, never a non-atomic copy.
+function M.atomic_write(path, lines, create_only, staging_dir)
+  local prefix = staging_dir and staging_dir .. "/payload" or path
+  local fd, tmp = Host.uv.fs_mkstemp(prefix .. ".tmp.XXXXXX")
   if not fd then return false, "write failed: " .. tostring(tmp) end
   local data, size
   if #lines == 1 and #lines[1] >= 256 * 1024 then
@@ -128,12 +130,14 @@ function M.atomic_write(path, lines, create_only)
       or (code ~= "ENOTSUP" and code ~= "EPERM" and code ~= "ENOSYS")
     then
       Host.uv.fs_unlink(tmp)
+      if staging_dir and code == "EXDEV" then return M.atomic_write(path, lines, create_only) end
       return installed == true, why
     end
   end
-  local ok, rename_error = Host.uv.fs_rename(tmp, path)
+  local ok, rename_error, code = Host.uv.fs_rename(tmp, path)
   if not ok then
     pcall(Host.uv.fs_unlink, tmp)
+    if staging_dir and code == "EXDEV" then return M.atomic_write(path, lines, create_only) end
     return false, "rename failed: " .. tostring(rename_error)
   end
   return true

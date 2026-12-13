@@ -165,14 +165,15 @@ function M.run(job)
     }
   end
 
-  -- Publish the complete object via a same-directory temporary file + rename.
+  -- Stage a complete file before linking or renaming it into place. Worker
+  -- scratch space is private so a kill cannot strand a large hidden copy.
   -- Other editors/clangd must not observe a partially written database. Actual
   -- filesystem notifications vary by platform; correctness relies on complete
   -- publication and generation checks, not a particular watcher event sequence.
   local absent = not Host.uv.fs_lstat(out_path)
   local out_stamp = intact_object(out_path, encoded)
   if not out_stamp then
-    local ok_w, w_err = Util.atomic_write(out_path, { encoded }, absent)
+    local ok_w, w_err = Util.atomic_write(out_path, { encoded }, absent, job.staging_dir)
     -- Windows can refuse replacement while a peer has the winning object open.
     -- Reuse it only after verifying the complete bytes and generation.
     out_stamp = intact_object(out_path, encoded) or intact_object(out_path, encoded)
@@ -200,7 +201,12 @@ function M.run(job)
   if lock then
     local ok, why = pcall(function()
       if not source_changed(job) then
-        Util.atomic_write(job.out_dir .. "/.scoper-meta.json", { Host.json.encode(meta) })
+        Util.atomic_write(
+          job.out_dir .. "/.scoper-meta.json",
+          { Host.json.encode(meta) },
+          false,
+          job.staging_dir
+        )
       end
     end)
     Lock.release(lock)

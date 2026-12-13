@@ -338,7 +338,10 @@ local function run_in_background(job, callback, opts)
   directory = vim.uv.fs_mkdtemp(job.out_dir .. "/.scoper-job-XXXXXX")
   if not directory then return run_here("cannot create private worker directory") end
   job_path, result_path = directory .. "/request.json", directory .. "/result.json"
-  local wrote, write_error = Util.atomic_write(job_path, { vim.json.encode(job) })
+  -- Give only the child a staging area. The synchronous fallback runs
+  -- after cleanup, so its original captured job must remain independent.
+  local request = vim.tbl_extend("force", job, { staging_dir = directory })
+  local wrote, write_error = Util.atomic_write(job_path, { vim.json.encode(request) })
   if not wrote then return run_here(write_error) end
   local ok, err = pcall(function()
     if not exit_hook then

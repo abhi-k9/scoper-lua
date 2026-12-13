@@ -60,10 +60,10 @@ describe("worker process delivery", function()
     assert.is_true(vim.wait(10000, function()
       return vim.uv.fs_stat(result .. ".ready") ~= nil
     end, 10))
-    local detail = vim.fn.readfile(result .. ".ready")[2]
+    local markers = vim.fn.readfile(result .. ".ready")
     assert(os.remove(result .. ".ready"))
     assert.equals("running", Pipeline.status().worker.outcome)
-    return result, detail
+    return result, markers[2], markers[3]
   end
 
   local function delivered(path)
@@ -162,11 +162,12 @@ describe("worker process delivery", function()
   it("recovers after killing a publisher before the object becomes visible", function()
     local old = assert(Pipeline.write_filtered_compile_commands())
     database(root, "-DREPLACED")
-    local result, tmp = start("publish")
-    local destination = assert(tmp:match("^(.*)%.tmp%."))
+    local result, tmp, destination = start("publish")
+    assert.is_truthy(vim.uv.fs_stat(tmp))
     assert.is_nil(vim.uv.fs_stat(destination))
     assert.is_true(LSP.cancel_preparation())
     delivered(result)
+    assert.is_nil(vim.uv.fs_stat(tmp))
     assert.is_nil(vim.uv.fs_stat(destination))
     assert.equals("c++ -DOLD a.cpp", output(old)[1].command)
     local new = assert(Pipeline.write_filtered_compile_commands())
