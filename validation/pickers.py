@@ -32,6 +32,8 @@ def main():
     ap.add_argument("--sizes", type=int, nargs="+", default=[10000, 100000, 500000])
     backends = ("fzf", "telescope", "native", "windows")
     ap.add_argument("--backends", nargs="+", choices=backends, default=backends)
+    ap.add_argument("--command", choices=("find", "grep"))
+    ap.add_argument("--density", choices=("sparse", "mostly"))
     args = ap.parse_args()
     if args.pairs < 1 or min(args.sizes) < 500:
         ap.error("use at least one pair and 500 rows to include the first sparse hit")
@@ -62,6 +64,10 @@ def main():
         for backend, command, density, size in itertools.product(
             args.backends, ("find", "grep"), ("sparse", "mostly"), args.sizes
         ):
+            if args.command and args.command != command:
+                continue
+            if args.density and args.density != density:
+                continue
             if backend == "windows" and command == "grep":
                 continue
             key = f"{backend}/{command}/{density}/{size}"
@@ -86,7 +92,7 @@ def main():
                     else:
                         case[label].append(record)
             case["summary"] = {}
-            for field in ("first_ms", "total_ms", "retained_kib"):
+            for field in ("first_ms", "total_ms", "retained_kib", "post_input_kib"):
                 a, b = ([r[field] for r in case[label]] for label in ("base", "head"))
                 case["summary"][field] = {
                     "base": summary(a), "head": summary(b),

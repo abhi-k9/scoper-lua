@@ -31,51 +31,7 @@ if windows then
   root, outside = "C:/Work Area/project", "D:/external"
   spec.include[7], spec.include[8] = outside, outside .. "/part"
 end
-local rows, names, expected = {}, {}, {}
-local input = {}
-local want, first_index = 0
-local run = grep and 5 or 1
-local prefixes = { "src", "src/tools", "link", outside, outside .. "/part" }
-local ignored = { "/sub/gen/", "/vendor/", "/deep/vendor/gen/" }
-for i = 1, n do
-  local id = math.ceil(i / run)
-  local keep = density == "sparse" and id % 100 == 0 or density == "mostly" and id % 10 ~= 0
-  local path = names[id]
-  if not path then
-    local prefix = prefixes[(id + math.floor(id / 100)) % #prefixes + 1]
-    path = prefix
-      .. (keep and "/sub/" or ignored[id % 3 + 1])
-      .. "[lib] $SDK "
-      .. id
-      .. "/needle.cpp"
-    if backend == "native" and path:sub(1, 1) ~= "/" then path = root .. "/" .. path end
-    if windows then path = path:gsub("/", "\\") end
-    names[id] = path
-  end
-  if keep then
-    first_index = first_index or i
-    want = want + 1
-    expected[want] = i
-  end
-  if not grep then
-    rows[i] = path
-  elseif backend == "native" then
-    rows[i] = { bufnr = id, lnum = i, col = 2, text = "needle" }
-  elseif backend == "fzf" then
-    rows[i] = "\27[0m\27[35m"
-      .. path
-      .. "\27[0m:\27[0m\27[32m"
-      .. i
-      .. "\27[0m:\27[0m2\27[0m:\27[0m\27[1m\27[31mneedle\27[0m"
-  else
-    rows[i] = path .. ":" .. i .. ":2:needle"
-  end
-end
-
--- Keep the same producer data live even if the adapter compacts its input.
-for i = 1, n do
-  input[i] = rows[i]
-end
+local rows, names, expected
 local callback, opts, first, selected, qf
 if windows then
   -- Compile after starting the clock.
@@ -179,7 +135,54 @@ local function heap()
   collectgarbage()
   return collectgarbage("count")
 end
-_G.fixture = { input, rows, names, expected } -- pin producers through both full collections
+-- Take the reference after loading the selected backend but before
+-- generating its input. Keep the callback alive in both heap readings.
+local empty = heap()
+rows, names, expected = {}, {}, {}
+local input = {}
+local want, first_index = 0
+local run = grep and 5 or 1
+local prefixes = { "src", "src/tools", "link", outside, outside .. "/part" }
+local ignored = { "/sub/gen/", "/vendor/", "/deep/vendor/gen/" }
+for i = 1, n do
+  local id = math.ceil(i / run)
+  local keep = density == "sparse" and id % 100 == 0 or density == "mostly" and id % 10 ~= 0
+  local path = names[id]
+  if not path then
+    local prefix = prefixes[(id + math.floor(id / 100)) % #prefixes + 1]
+    path = prefix
+      .. (keep and "/sub/" or ignored[id % 3 + 1])
+      .. "[lib] $SDK "
+      .. id
+      .. "/needle.cpp"
+    if backend == "native" and path:sub(1, 1) ~= "/" then path = root .. "/" .. path end
+    if windows then path = path:gsub("/", "\\") end
+    names[id] = path
+  end
+  if keep then
+    first_index = first_index or i
+    want = want + 1
+    expected[want] = i
+  end
+  if not grep then
+    rows[i] = path
+  elseif backend == "native" then
+    rows[i] = { bufnr = id, lnum = i, col = 2, text = "needle" }
+  elseif backend == "fzf" then
+    rows[i] = "\27[0m\27[35m"
+      .. path
+      .. "\27[0m:\27[0m\27[32m"
+      .. i
+      .. "\27[0m:\27[0m2\27[0m:\27[0m\27[1m\27[31mneedle\27[0m"
+  else
+    rows[i] = path .. ":" .. i .. ":2:needle"
+  end
+end
+
+-- Keep the same producer data live even if the adapter compacts its input.
+for i = 1, n do
+  input[i] = rows[i]
+end
 local before = heap()
 local start = clock()
 if windows then
@@ -219,10 +222,23 @@ for i = 1, n do
   rows[i] = input[i]
 end
 local after = heap()
+
+-- A live producer keeps many interned strings reachable. Once the producer
+-- is gone LuaJIT can shrink its string table over several GC cycles. All
+-- collections here happen outside the timed path, never in the plugin.
+local weak = setmetatable({ input, rows, names, expected }, { __mode = "v" })
+input, rows, names, expected = nil, nil, nil, nil
+for _ = 1, 6 do
+  collectgarbage()
+end
+local released = collectgarbage("count")
+assert(next(weak) == nil, "picker retained the producer")
+if backend ~= "native" then assert(type(callback) == "function") end
 print(vim.json.encode({
   first_ms = (first - start) / 1e6,
   total_ms = (finish - start) / 1e6,
   retained_kib = after - before,
+  post_input_kib = released - empty,
   kept = kept,
   counts = counts,
 }))
