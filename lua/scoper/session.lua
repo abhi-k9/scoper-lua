@@ -31,6 +31,17 @@ local Path = require("scoper.path")
 local Scope = require("scoper.scope")
 local Store = require("scoper.store")
 
+-- Resolve a prospective configuration before installing it. In particular a
+-- user resolver can inspect the currently loaded snapshot even on first setup.
+local function resolve_root(resolver, cwd)
+  cwd = Path.normalize(cwd)
+  local chosen = resolver
+  if type(resolver) == "function" then chosen = resolver(cwd) end
+  if chosen == nil or chosen == false or chosen == "" then return cwd end
+  assert(type(chosen) == "string", "Scoper project.root must resolve to a path string")
+  return Path.absolute(chosen, cwd)
+end
+
 local function new(options)
   local M = {}
 
@@ -78,13 +89,8 @@ local function new(options)
   -- not a second concurrently active project or an automatic disk-state merge.
   local unsaved = {}
 
-  function M.resolve_root()
-    local cwd = Path.normalize(Path.cwd())
-    local chosen = root_resolver
-    if type(root_resolver) == "function" then chosen = root_resolver(cwd) end
-    if chosen == nil or chosen == false or chosen == "" then return cwd end
-    assert(type(chosen) == "string", "Scoper project.root must resolve to a path string")
-    return Path.absolute(chosen, cwd)
+  function M.resolve_root(cwd)
+    return resolve_root(root_resolver, cwd or Path.cwd())
   end
 
   function M.configure_project(resolver)
@@ -620,4 +626,4 @@ local function new(options)
   return M
 end
 
-return { new = new }
+return { new = new, resolve_root = resolve_root }

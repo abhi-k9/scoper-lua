@@ -138,7 +138,7 @@ callbacks in your own Neovim configuration. See [configuration precedence](archi
 | `:ScoperUse [name]` | Switch active scope. No args → picker. |
 | `:ScoperDelete [name...]` | Delete one or more scopes. No args → multi-select picker. |
 | `:ScoperScopes` | List all scopes for this project. |
-| `:ScoperReload[!]` | Reload saved state; `!` explicitly discards unsaved local edits. |
+| `:ScoperReload[!]` | Resolve the configured root again and reload saved state. Use `!` to discard edits in the current project. |
 
 ### Toggle / status
 
@@ -349,6 +349,21 @@ State behavior:
   `project.root` can instead provide a fixed path or resolver. A window/tab
   directory (`:lcd`, `:tcd`, `'autochdir'`) does not switch projects. Relative
   includes and saved state stay attached to the loaded project.
+  Neovim can promote the current local directory to the global one without
+  firing `DirChanged`. Scoper checks the global directory on entry to editor
+  operations and at `SafeState`. An unchanged directory skips root resolution
+  and project file reads. A captured matcher keeps its original definition.
+- **Explicit reload resolves the root again.** Use `:ScoperReload` if a custom
+  resolver's input changes outside Neovim. Switching roots loads the new
+  project's settings and saved state in one step. At the same root, use
+  `:ScoperConfigReload` for settings. A resolver can return a Git worktree
+  root or a logical symlink path. Distinct normalized keys keep separate
+  state even if both paths lead to the same physical directory.
+- **Unsaved edits stay in this editor.** Return to a project to recover its
+  edits after switching away. If reload itself switches projects and restores
+  unsaved edits, even `:ScoperReload!` refuses to discard them on that call.
+  Check `:ScoperShow` and save a copy before repeating the forced reload.
+  Exiting Neovim loses anything still held only in memory.
 - **One active project/scope per editor.** Two editors in the same
   project share a state file, not live memory. There is no state-file watcher:
   another editor's saved changes are read before a mutation or context capture,
@@ -655,6 +670,23 @@ and unsaved flag. `status_snapshot()` also includes [LSP status](#inspect-the-la
 when available. Use the plugin’s commands or Lua functions to change state.
 For delayed work, check the root and revision before applying a result.
 See [conflict recovery](#multiple-scopes-per-project) if a save fails.
+
+A directory change uses the same session initialization and
+`ScoperChanged` payload as an ordinary project switch. Database consumers
+can continue using the snapshot's root, revision and selection. No event
+is sent for a different directory resolving to the same root. Inside a
+transition, callbacks can read the current snapshot. A nested reload returns
+a busy result. Scoper checks for a further directory change after callbacks.
+
+`require("scoper").dispose()` removes directory hooks and disposes the
+active integration. The session and unsaved edits survive another `setup()`.
+To measure the added cost of unchanged status reads and idle observations,
+run `nvim --headless -i NONE -u NONE -l validation/lifecycle.lua /path/to/baseline`
+from the checkout. It alternates fresh editors and asserts one resolver call
+per setup across both measurement loops. In the [Linux sample](../validation/linux-lifecycle.json)
+the median paired overhead was 0.87 µs per status snapshot and 1.84 µs per
+idle event. Each of the 11 pairs timed 10,000 calls per operation. With
+nearest-rank p95, the 95th percentile is the largest of those 11 means.
 
 ## Limitations
 

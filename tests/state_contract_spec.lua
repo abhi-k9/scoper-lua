@@ -232,7 +232,9 @@ describe("Scoper state contracts", function()
     assert.same({}, Scoper.config.lsp.extra_args)
     assert.same({ "local" }, State.active_scope().include)
     assert.is_true(State.snapshot().unsaved)
-    assert.equals(1, #vim.api.nvim_get_autocmds({ group = "scoper_dir" }))
+    for _, event in ipairs({ "DirChanged", "SafeState" }) do
+      assert.equals(1, #vim.api.nvim_get_autocmds({ group = "scoper_dir", event = event }))
+    end
     Scoper.patch({ lsp = { extra_args = { "--patched" } } })
     assert.equals("native", Scoper.config.picker)
     assert.same({ "--patched" }, Scoper.config.lsp.extra_args)
