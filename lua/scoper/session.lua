@@ -372,6 +372,9 @@ local function new(options)
       local key = Path.fold(abs)
       if not seen[key] then
         local stored = Path.relative(abs, cwd)
+        -- Only absolute expressions resolve existing bracket components as
+        -- literals. Relativizing one would silently turn it into a class.
+        if stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)) then stored = abs end
         seen[key] = true
         table.insert(scope.include, stored)
         added = added + 1

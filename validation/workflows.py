@@ -66,6 +66,12 @@ def exercise(executable, nvim):
         assert invoke("scope", "create", "render")["persisted"]
         added = invoke("include", "add", "src", "src")
         assert [item["changed"] for item in added["items"]] == [True, False]
+        literal = project / "lib[ab]"
+        literal.mkdir()
+        invoke("include", "add", str(literal))
+        invoke("scope", "enable")
+        assert invoke("scope", "match", "lib[ab]/a.c", "liba/a.c")["matches"] == [True, False]
+        invoke("include", "remove", str(literal))
         # Stored paths stay literal when an environment variable is later set.
         variable = "SCOPER_WORKFLOW_LITERAL"
         env.pop(variable, None)
