@@ -105,10 +105,18 @@ end
 function M.atomic_write(path, lines, create_only)
   local fd, tmp = Host.uv.fs_mkstemp(path .. ".tmp.XXXXXX")
   if not fd then return false, "write failed: " .. tostring(tmp) end
-  local data = table.concat(lines, "\n") .. "\n"
+  local data, size
+  if #lines == 1 and #lines[1] >= 256 * 1024 then
+    -- Scatter/gather keeps the terminating newline separate from a large
+    -- compilation database. The complete write still precedes publication.
+    data, size = { lines[1], "\n" }, #lines[1] + 1
+  else
+    data = table.concat(lines, "\n") .. "\n"
+    size = #data
+  end
   local count, err = Host.uv.fs_write(fd, data, 0)
   local closed, close_error = Host.uv.fs_close(fd)
-  if count ~= #data or not closed then
+  if count ~= size or not closed then
     Host.uv.fs_unlink(tmp)
     return false, "write failed: " .. tostring(err or close_error or "incomplete write")
   end

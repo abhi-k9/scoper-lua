@@ -52,20 +52,29 @@ function M.step_gc(size)
   end
 end
 
-local function read_file(path, size)
-  local fd = Host.uv.fs_open(path, "r", 0)
-  if not fd then return nil end
-  local content = Host.uv.fs_read(fd, size, 0)
-  Host.uv.fs_close(fd)
-  if content and #content == size then return content end
+-- Verify the winning object's bytes without allocating a second database.
+-- Handle short reads and check the final newline written by atomic_write.
+local function matches(fd, expected)
+  local offset = 0
+  while offset < #expected do
+    local chunk = Host.uv.fs_read(fd, math.min(256 * 1024, #expected - offset), offset)
+    if not chunk or #chunk == 0 or chunk ~= expected:sub(offset + 1, offset + #chunk) then
+      return false
+    end
+    offset = offset + #chunk
+  end
+  return Host.uv.fs_read(fd, 1, offset) == "\n"
 end
 
 -- A stat sandwich prevents recording a newer file's identity for older bytes.
 local function intact_object(path, expected)
   local before = M.stamp(path)
   if not before or before.size ~= #expected + 1 then return nil end
-  local bytes = read_file(path, before.size)
-  if not bytes or bytes:sub(-1) ~= "\n" or bytes:find(expected, 1, true) ~= 1 then return nil end
+  local fd = Host.uv.fs_open(path, "r", 0)
+  if not fd then return end
+  local valid = matches(fd, expected)
+  Host.uv.fs_close(fd)
+  if not valid then return end
   local after = M.stamp(path)
   if M.same_stamp(before, after) then return after end
 end
@@ -75,9 +84,20 @@ end
 -- directories, so the cached scope decision needs both fields.
 function M.classifier(in_scope, project_root)
   local previous_file, previous_dir, keep
-  local directory_cache = {}
+  -- Alternating builds of a translation unit need independent lexical
+  -- parent caches. Keep the original single-slot behavior for overflow.
+  local caches, count, overflow = {}, 0, {}
   return function(entry)
     if entry.file ~= previous_file or entry.directory ~= previous_dir then
+      local directory_cache = caches[entry.directory]
+      if not directory_cache then
+        if count < 16 then
+          directory_cache, count = {}, count + 1
+          caches[entry.directory] = directory_cache
+        else
+          directory_cache = overflow
+        end
+      end
       local path = Path.absolute(entry.file, entry.directory, nil, directory_cache)
       if project_root and not Path.is_absolute(path) then
         path = Path.absolute(path, project_root)

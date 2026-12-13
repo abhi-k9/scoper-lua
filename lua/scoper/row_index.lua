@@ -37,7 +37,7 @@ end
 -- a row skips both its JSON parse and path extraction, even on a shared page.
 local function select_rows(fd, data, keep, size)
   local start, chunk, total, previous = 0, "", 0, 0
-  local out = {}
+  local append, finish = Records.writer()
   local pos, directory = 1, nil
   while pos <= #data do
     -- A directory header applies to all following entries until it changes.
@@ -55,10 +55,11 @@ local function select_rows(fd, data, keep, size)
       end
       local first = offset - start + 1
       assert(first + length - 1 <= #chunk)
-      out[#out + 1] = Records.canonical_row(chunk, first, length)
+      append(Records.canonical_row(chunk, first, length))
     end
   end
-  return "[" .. table.concat(out, ",") .. "]", #out, total
+  local output, count = finish()
+  return output, count, total
 end
 
 local function reuse(job, keep, id)
