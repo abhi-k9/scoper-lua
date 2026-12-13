@@ -80,11 +80,17 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
       if names then names[dirs[#dirs]] = entry end
     end
   end
-  local indexed
+  local indexed, project, all_project
   if not trace and #dirs >= 16 then
-    indexed = {}
+    indexed, project = {}, {}
     for _, dir in ipairs(dirs) do
-      indexed[dir] = true
+      -- Local paths need no walk over the absolute workspace prefix.
+      if Path.key_under(cwd_key, dir) then all_project = true end
+      if Path.key_under(dir, cwd_key) then
+        project[Path.relative_under(dir, cwd_key)] = true
+      else
+        indexed[dir] = true
+      end
     end
   end
   -- A **/literal/** exclusion matches a complete directory component with a
@@ -140,14 +146,16 @@ local function compile(scope, cwd, already_absolute, brackets, on_region, trace)
     -- Inside the project every include shares the same exclusion base. Outside,
     -- an exclusion relative to ANY admitting include wins, regardless of order.
     local included = false
-    if indexed then
-      local veto
-      included, veto = literal_match(indexed, key, not project_rel and #excludes > 0 and allowed)
-      if veto then return false end
-      if included then
-        if project_rel then return allowed(key, project_rel) end
-        if #excludes == 0 then return true end
+    if indexed and project_rel then
+      if all_project or project[project_rel] then return allowed(key, project_rel) end
+      for slash in project_rel:gmatch("()/") do
+        if project[project_rel:sub(1, slash - 1)] then return allowed(key, project_rel) end
       end
+    elseif indexed then
+      local veto
+      included, veto = literal_match(indexed, key, #excludes > 0 and allowed)
+      if veto then return false end
+      if included and #excludes == 0 then return true end
     else
       for _, d in ipairs(dirs) do
         if Path.key_under(key, d) then
