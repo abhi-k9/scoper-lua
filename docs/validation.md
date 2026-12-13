@@ -176,3 +176,12 @@ Run reference and candidate on the same host/filesystem with equivalent fixtures
 - Cold worker p95 ≤175 ms on the small fixture. Start with ≤1.7 s and parent peak RSS ≤130 MiB on the large fixture. Collect 25 large samples and parent-plus-child memory before setting a total memory release limit. Keep cold work off the editor thread.
 - Standalone `version --json` process p95 ≤10 ms on this machine is an initial product target. For real scoped file/grep first result, compare both exact-result pipelines including dispatch and decoding. Budget one CLI startup plus 1.25× the reference first-candidate tail, initially about 15–16 ms on the small tree. Measure on native Windows/macOS and local/network disks before imposing machine-independent thresholds.
 - Replay real interactive picker queries while typing and switching scope with the same backend on both integrations. Record p50/p95 to first visible *eligible* result, dropped frames and canceled jobs. Proposed gate is ≤1.25× paired original p95, bounded concurrent jobs and zero obsolete results applied. Include an empty-result search and a query whose earliest candidates are all excluded.
+
+## Large mixed workspaces and real workers
+
+[Reproduce the paired scale runs](scale.md) with a separate baseline checkout.
+`tests/worker_process_spec.lua` starts a headless child with the production
+worker. A file barrier after publication controls delivery across scope,
+build and project changes and explicit cancellation. The CLI workflow checks
+the final persisted winner and all four visible membership decisions after
+a versioned write race.
