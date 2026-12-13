@@ -81,13 +81,19 @@ local function standard_entry(fields)
   end
   if entry.directory and entry.file and (entry.command or entry.arguments) then return entry end
 end
-local standard_keys = { "arguments", "command", "directory", "file", "output" }
 local function standard_json(entry)
-  local parts = {}
-  for _, name in ipairs(standard_keys) do
-    if entry[name] then parts[#parts + 1] = '"' .. name .. '":' .. entry[name] end
-  end
-  return "{" .. table.concat(parts, ",") .. "}"
+  local args, cmd = entry.arguments, entry.command
+  local suffix = entry.output and ',"output":' .. entry.output .. "}" or "}"
+  -- The command fields sort before directory and file. Preserve both when
+  -- supplied, including the original quoting of every argument.
+  if args and cmd then args = args .. ',"command":' .. cmd end
+  return (args and '{"arguments":' or '{"command":')
+    .. (args or cmd)
+    .. ',"directory":'
+    .. entry.directory
+    .. ',"file":'
+    .. entry.file
+    .. suffix
 end
 
 local function string_list(values)
@@ -119,6 +125,32 @@ end
 
 local M = {}
 local CHUNK = 256 * 1024
+local DIRECTORY_LIMIT, TOKEN_LIMIT = 16, 4096
+-- Avoid keeping a table of all retained strings alive while assembling a
+-- dense database. Both readers share the exact same array framing.
+local has_buffer, Buffer = pcall(require, "string.buffer")
+function M.writer()
+  local count = 0
+  if has_buffer then
+    local buffer = Buffer.new():put("[")
+    return function(row)
+      if count > 0 then buffer:put(",") end
+      buffer:put(row)
+      count = count + 1
+    end, function()
+      local encoded = tostring(buffer:put("]"))
+      buffer:free()
+      return encoded, count
+    end
+  end
+  local rows = {}
+  return function(row)
+    rows[#rows + 1] = row
+  end, function()
+    return "[" .. table.concat(rows, ",") .. "]", #rows
+  end
+end
+
 -- Indexed ranges have already passed schema validation. Canonicalize with the
 -- same grammar as a full scan so the object digest is independent of cache use.
 function M.canonical_row(data, pos, length)
@@ -150,7 +182,12 @@ function M.encode_file(path, classify, require_native, remember)
     if data:sub(1, 3) == "\239\187\191" then pos = 4 end
     assert(nonspace() == "[", "the top level is not a list")
     pos = pos + 1
-    local output, total, last_directory = {}, 0, nil
+    local append, finish = M.writer()
+    local total, directories, cached = 0, {}, 0
+    -- Direct CLI preparation additionally requires native absolute paths.
+    -- Validate each recurring decoded directory once, including extensions.
+    local native_dirs = require_native and {}
+    local validated, last_directory = 0, nil
     if nonspace() ~= "]" then
       while true do
         local fields, limit = flat:match(data, pos)
@@ -160,7 +197,17 @@ function M.encode_file(path, classify, require_native, remember)
         if standard then
           -- The scope predicate needs only these two decoded paths. Keep command
           -- strings and argv as JSON so filtering cannot rewrite compiler inputs.
-          entry = { file = path_text(standard.file), directory = path_text(standard.directory) }
+          local token = standard.directory
+          local directory = directories[token]
+          if not directory then
+            directory = path_text(token)
+            -- Windows generators often emit the same escaped directory in
+            -- every row. Bound both key count and size for unusual inputs.
+            if cached < DIRECTORY_LIMIT and #token <= TOKEN_LIMIT then
+              directories[token], cached = directory, cached + 1
+            end
+          end
+          entry = { file = path_text(standard.file), directory = directory }
         else
           limit = boundary:match(data, pos)
           -- A single compiler invocation can cross several reads. Retain its
@@ -181,13 +228,20 @@ function M.encode_file(path, classify, require_native, remember)
           not entry.file:find("\0", 1, true) and not entry.directory:find("\0", 1, true),
           "NUL in compilation path"
         )
-        if require_native and entry.directory ~= last_directory then
+        if
+          native_dirs
+          and entry.directory ~= last_directory
+          and not native_dirs[entry.directory]
+        then
           last_directory = entry.directory
           local dir = Path.normalize(entry.directory)
           assert(
             Path.is_absolute(dir) and (Path.is_windows or not dir:match("^[/\\][/\\]")),
             "compilation directory needs a native absolute path: " .. dir
           )
+          if validated < DIRECTORY_LIMIT and #entry.directory <= TOKEN_LIMIT then
+            native_dirs[entry.directory], validated = true, validated + 1
+          end
         end
         -- Validate before filtering. A malformed row outside the active scope
         -- must still fail preparation and leave the last published output usable.
@@ -195,8 +249,10 @@ function M.encode_file(path, classify, require_native, remember)
         -- record, so this also works for a row spanning several chunks.
         if remember then remember(entry, offset - #data + pos - 1, limit - pos) end
         if not classify or classify(entry) then
-          output[#output + 1] = standard and standard_json(standard)
-            or assert(canonical:match(raw), "invalid JSON record")
+          append(
+            standard and standard_json(standard)
+              or assert(canonical:match(raw), "invalid JSON record")
+          )
         end
         pos = limit
         local delimiter = nonspace()
@@ -208,7 +264,8 @@ function M.encode_file(path, classify, require_native, remember)
     end
     pos = pos + 1
     assert(nonspace() == "", "unexpected bytes after compilation database")
-    return "[" .. table.concat(output, ",") .. "]", #output, total
+    local output, count = finish()
+    return output, count, total
   end
   local ok, encoded, kept, total = pcall(read)
   Host.uv.fs_close(fd)

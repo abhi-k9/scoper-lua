@@ -19,6 +19,49 @@ describe("companion worker compatibility", function()
     vim.fn.delete(root, "rf")
   end)
 
+  it(
+    "reprobes same-size upgrades and rejects a reply crossing an executable replacement",
+    function()
+      local companion = dofile("lua/scoper/companion.lua")
+      local cdb = require("scoper.cdb")
+      local stamp, system = cdb.stamp, vim.system
+      local generation, launches = 1, 0
+      cdb.stamp = function()
+        -- ctime can be creation time on Windows. Only mtime changes here.
+        return { dev = "1", ino = "2", size = 42, ctime_sec = 1, mtime_sec = generation }
+      end
+      vim.system = function()
+        launches = launches + 1
+        return {
+          wait = function()
+            if launches == 2 then generation = generation + 1 end
+            return {
+              code = 0,
+              stdout = vim.json.encode({
+                ok = true,
+                protocol = 1,
+                result = { protocols = { 1 }, capabilities = { "cdb.worker.v2" } },
+              }),
+            }
+          end,
+        }
+      end
+      local ok, err = pcall(function()
+        assert.is_string(companion.resolve(vim.v.progpath))
+        assert.is_string(companion.resolve(vim.v.progpath))
+        assert.equals(1, launches)
+        generation = 2
+        local executable, reason = companion.resolve(vim.v.progpath)
+        assert.is_nil(executable)
+        assert.matches("changed during probe", reason)
+        assert.is_string(companion.resolve(vim.v.progpath))
+        assert.equals(3, launches)
+      end)
+      cdb.stamp, vim.system = stamp, system
+      assert.is_true(ok, err)
+    end
+  )
+
   it("requires the worker with current compilation record validation", function()
     local original = vim.system
     local function resolve(capability)

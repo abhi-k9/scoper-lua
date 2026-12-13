@@ -61,6 +61,74 @@ describe("cross-scope compilation index", function()
     assert.equals("[]", contents(empty))
   end)
 
+  it("preserves both command forms and alternating build directories byte for byte", function()
+    local a, b = root .. "/a/debug", root .. "/b/release"
+    local rows_json, wanted = {}, {}
+    for i = 1, 6 do
+      local directory = i % 2 == 1 and a or b
+      local file = "../src tree/unit.cpp"
+      local argv = { "clang++", "-DVALUE=" .. i, file }
+      local row = {
+        command = "c++ -DVALUE=" .. i,
+        arguments = argv,
+        output = i .. ".o",
+        directory = directory,
+        file = file,
+      }
+      rows_json[i] = vim.json.encode(row)
+      if directory == a then wanted[#wanted + 1] = vim.json.encode(row, { sort_keys = true }) end
+    end
+    assert(Util.atomic_write(cc, { "[" .. table.concat(rows_json, ",") .. "]" }))
+    local result = filter("a/src tree")
+    assert.equals(3, result.kept)
+    assert.equals("[" .. table.concat(wanted, ",") .. "]", contents(result))
+  end)
+
+  it("decodes and validates repeating escaped native directories once per scan", function()
+    local commands = {}
+    for i = 1, 20 do
+      local dir = root .. "/build " .. i % 2
+      commands[i] = vim.json.encode({ directory = dir, command = "cc", file = "x.c" })
+    end
+    local bytes = ("[" .. table.concat(commands, ",") .. "]"):gsub("/build ", "\\/build ")
+    assert(Util.atomic_write(cc, { bytes }))
+    local host = require("scoper.host")
+    local decode, normalize, decoded, normalized = host.json.decode, Path.normalize, 0, 0
+    host.json.decode = function(...)
+      decoded = decoded + 1
+      return decode(...)
+    end
+    Path.normalize = function(...)
+      normalized = normalized + 1
+      return normalize(...)
+    end
+    local ok, encoded, kept = pcall(Records.encode_file, cc, nil, true)
+    host.json.decode, Path.normalize = decode, normalize
+    assert.is_true(ok, encoded)
+    assert.equals(20, kept)
+    assert.equals(2, decoded)
+    assert.equals(2, normalized)
+    assert.are.same(vim.json.decode(bytes), vim.json.decode(encoded))
+  end)
+
+  it("rejects corruption past the first verification chunk and repairs it on retry", function()
+    local write = Util.atomic_write
+    Util.atomic_write = function(path, lines, create_only)
+      if vim.fs.basename(path) == "compile_commands.json" then
+        local bytes = lines[1]
+        lines = { bytes:sub(1, -2) .. "!" }
+      end
+      return write(path, lines, create_only)
+    end
+    local ok, result = pcall(filter, "b")
+    Util.atomic_write = write
+    assert.is_true(ok, result)
+    assert.is_true(result.stale_output)
+    assert.is_nil(result.dir)
+    serial = serial - 1
+    assert.same({ rows[2], rows[3] }, vim.json.decode(contents(filter("b"))))
+  end)
+
   it("rejects damaged indexes and revalidates replacements even for excluded records", function()
     assert.equals("built", filter("a").row_index)
     local bytes = vim.fn.readfile(index, "b")

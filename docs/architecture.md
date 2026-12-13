@@ -119,11 +119,22 @@ through these steps to locate a selection, filtering or refresh problem.
    Invalid rows fail preparation even if their files would be excluded.
    [`cdb.classifier`](../lua/scoper/cdb.lua) resolves relative files against
    each command’s directory for matching. Output keeps original operands,
-   number spellings, duplicate commands and source order.
+   number spellings, duplicate commands and source order. Up to 16 build
+   directories have independent lexical caches per scan. An overflow slot
+   handles further directories. The standard reader also caches up to 16
+   decoded directory tokens of at most 4 KiB each, including escaped paths.
+   The direct CLI similarly remembers validated native directory names
+   for the current scan. An unknown directory always goes through validation.
 5. **Publish the result.** [`cdb.run`](../lua/scoper/cdb.lua) checks the
    source generation and writes complete output under `objects/<digest>/`.
    The digest identifies immutable content. A short lock protects the
    metadata update. Other editors can keep using earlier objects.
+   Both the full scan and row index append retained JSON to a LuaJIT
+   buffer when available, with a table fallback. Hashing still needs one
+   complete encoded string. For a large single-line object, libuv writes
+   that string and the terminating newline together. Readback compares
+   chunks of at most 256 KiB and checks the final newline between two
+   file identity checks. A competing publisher must pass the same check.
 6. **Deliver to clangd.** The pipeline rechecks the project, scope, selection
    and file identities before delivery. It tracks the last preparation and
    last worker attempt separately. The [LSP adapter](../lua/scoper/lsp.lua)
@@ -161,13 +172,25 @@ lookups for ancestors. A glob contributes only its literal search boundary.
 Exact file decisions still use the shared matcher. Directory probes and
 realpath identities are reused within one database lookup only.
 
-An asynchronous preparation owns a private directory and a captured
-context. Another preparation for a different context supersedes the process.
-A late exit removes its own files and completes its callback once. Only the
-latest worker can update the displayed outcome. Explicit cancellation also
-ends startup waiting and suppresses automatic replay of that request.
-A completed filter must pass context and generation checks before delivery.
-The status snapshot rechecks stamps without parsing the database.
+Requests can share a child only when their captured context, source
+generation, cache destination, previous digest, timeout and fallback rules
+agree. Each recipient rechecks the current selection and file identities.
+A different context supersedes the old child. The latest worker owns the
+displayed outcome. Status rechecks file stamps without parsing the database.
+
+A worker stages cache writes inside its private job directory. A link or
+rename publishes a complete file. If a nested mount prevents publication
+across directories, the writer retries with a temporary sibling. Older
+workers and synchronous calls can also use sibling files. The editor removes
+only its own private job directory after exit. On `VimLeavePre` it stops
+children, allows a shared 250 ms wait and suppresses late deliveries.
+A hard kill of the editor itself can still leave scratch files. They are
+never used as published objects.
+
+Explicit cancellation ends startup waiting and drops the queued refresh.
+A later scope edit can still trigger the watcher. The launcher and restart
+comparison both include the project root so a delayed launch cannot pick
+up the previous project's prepared command.
 
 Repeated persisted selections keep their revision and avoid redundant
 reloads. An external refresh still announces the new state. Dirty sessions

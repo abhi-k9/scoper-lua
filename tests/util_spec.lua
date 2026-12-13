@@ -111,6 +111,48 @@ describe("scoper.util.atomic_write", function()
     vim.fn.delete(dir, "rf")
   end)
 
+  it("retries on the destination volume when a private staging area crosses a mount", function()
+    local dir = vim.fn.tempname()
+    local staging = dir .. "/stage"
+    vim.fn.mkdir(staging, "p")
+    for _, operation in ipairs({ "fs_link", "fs_rename" }) do
+      local original, calls = vim.uv[operation], 0
+      local path = dir .. "/" .. operation
+      vim.uv[operation] = function(...)
+        calls = calls + 1
+        if calls == 1 then return nil, "different volume", "EXDEV" end
+        return original(...)
+      end
+      local ok, written =
+        pcall(Util.atomic_write, path, { "complete" }, operation == "fs_link", staging)
+      vim.uv[operation] = original
+      assert.is_true(ok, written)
+      assert.is_true(written)
+      assert.equals(2, calls)
+      assert.are.same({ "complete" }, vim.fn.readfile(path))
+      assert.are.same({}, vim.fn.readdir(staging))
+    end
+    vim.fn.delete(dir, "rf")
+  end)
+
+  it("discards an incomplete large write without replacing the previous generation", function()
+    local dir, write = vim.fn.tempname(), vim.uv.fs_write
+    vim.fn.mkdir(dir, "p")
+    local path = dir .. "/db"
+    assert(Util.atomic_write(path, { "previous" }))
+    vim.uv.fs_write = function(fd)
+      return write(fd, "truncated", 0)
+    end
+    local ok, written, reason = pcall(Util.atomic_write, path, { string.rep("x", 300000) })
+    vim.uv.fs_write = write
+    assert.is_true(ok, written)
+    assert.is_false(written)
+    assert.matches("incomplete write", reason)
+    assert.are.same({ "previous" }, vim.fn.readfile(path))
+    assert.are.same({ "db" }, vim.fn.readdir(dir))
+    vim.fn.delete(dir, "rf")
+  end)
+
   it("returns an error instead of throwing when the write fails", function()
     local ok, res, err = pcall(Util.atomic_write, vim.fn.tempname() .. "/missing/f.json", { "x" })
     assert.is_true(ok)
