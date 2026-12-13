@@ -141,7 +141,10 @@ def main():
     ap.add_argument("--pairs", type=int, default=1)
     ap.add_argument("--clangd", type=Path, help="also wait for a database-dependent diagnostic")
     args = ap.parse_args()
-    assert args.pairs > 0 and all(size > 0 and size % 200 == 0 for size in args.sizes)
+    if args.pairs < 1 or any(size <= 0 or size % 200 for size in args.sizes):
+        ap.error("use a positive pair count and sizes divisible by 200")
+    if args.clangd and not args.clangd.is_absolute():
+        ap.error("pass the absolute path of a trusted clangd")
     repos = {"base": args.base.resolve()} if args.base else {}
     repos["head"] = ROOT
     versions = {name: subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo,
