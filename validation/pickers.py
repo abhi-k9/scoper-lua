@@ -15,9 +15,13 @@ def revision(repo):
 
 
 def summary(values):
-    return dict(median=statistics.median(values),
-                p95=sorted(values)[math.ceil(len(values) * .95) - 1],
-                min=min(values), max=max(values), n=len(values))
+    return {
+        "median": statistics.median(values),
+        "p95": sorted(values)[math.ceil(len(values) * 0.95) - 1],
+        "min": min(values),
+        "max": max(values),
+        "n": len(values),
+    }
 
 
 def main():
@@ -26,13 +30,24 @@ def main():
     ap.add_argument("output", type=Path)
     ap.add_argument("--pairs", type=int, default=5)
     ap.add_argument("--sizes", type=int, nargs="+", default=[10000, 100000, 500000])
-    ap.add_argument("--backends", nargs="+", default=["fzf", "telescope", "native", "windows"])
+    backends = ("fzf", "telescope", "native", "windows")
+    ap.add_argument("--backends", nargs="+", choices=backends, default=backends)
     args = ap.parse_args()
+    if args.pairs < 1 or min(args.sizes) < 500:
+        ap.error("use at least one pair and 500 rows to include the first sparse hit")
+    dependencies = []
+    if "fzf" in args.backends:
+        dependencies.append("FZF_LUA")
+    if "telescope" in args.backends:
+        dependencies.extend(("TELESCOPE", "PLENARY"))
+    for key in dependencies:
+        if not os.environ.get(key):
+            ap.error(f"set {key} to the backend checkout")
     script = Path(__file__).resolve().with_suffix(".lua")
     repos = {"base": args.baseline.resolve(), "head": script.parents[1]}
     data = {
         "revisions": {key: revision(path) for key, path in repos.items()},
-        "dependencies": {key: revision(os.environ[key]) for key in ("FZF_LUA", "TELESCOPE", "PLENARY")},
+        "dependencies": {key: revision(os.environ[key]) for key in dependencies},
         "editor": subprocess.check_output(["nvim", "--version"], text=True).splitlines()[0],
         "cases": {},
     }
@@ -64,7 +79,8 @@ def main():
                     if proc.returncode:
                         raise RuntimeError(proc.stdout)
                     record = json.loads(proc.stdout.strip().splitlines()[-1])
-                    assert case.setdefault("kept", record["kept"]) == record["kept"]
+                    if case.setdefault("kept", record["kept"]) != record["kept"]:
+                        raise ValueError(f"{key}: different result counts")
                     if i == 0:
                         case[label + "_counts"] = record["counts"]
                     else:
