@@ -9,7 +9,9 @@ Getting started                                             *scoper* *Scoper*
 <
 If the panel says [off], press t. Relative inputs use the Scoper project
 root, even after :lcd or :tcd. The default root follows global :cd. Override
-project.root with an absolute path or a function in setup().
+project.root with an absolute path or a function in setup(). If :cd promotes
+an existing local directory, Scoper checks again at the next operation or
+when Neovim is idle.
 
 Scope management                                             *scoper-scopes*
 
@@ -79,8 +81,10 @@ Build selection                                               *scoper-build*
 State and configuration                                       *scoper-state*
 
 :ScoperReload[!]                                             *:ScoperReload*
-    Reload saved state. Save a copy of local changes before using ! to
-    discard them. A conflict leaves the local scope available in memory.
+    Resolve the configured root again and reload saved state. Switching
+    projects keeps unsaved edits in memory for the next visit. If reload
+    itself restores unsaved edits, inspect them first. Only a subsequent !
+    on that project may discard them. Save a copy before using !.
 
 :ScoperConfigExport[!]                                 *:ScoperConfigExport*
 :ScoperConfigReload[!]                                 *:ScoperConfigReload*
