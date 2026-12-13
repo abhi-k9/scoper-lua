@@ -52,7 +52,7 @@ function M.plan(state, cache, mode, selection, context_key, opts)
     return { info = mode, reason = mode }, nil, { candidates = {}, reason = mode }
   end
   local cc = selection.path
-  local scope = Host.copy(state.active_scope())
+  local scope = state.active_scope()
   local scoped = mode == "filtered"
     and state.is_enabled()
     and scope
@@ -169,7 +169,9 @@ function M.plan(state, cache, mode, selection, context_key, opts)
       context = context_key(selection, brackets),
       brackets = brackets,
       root = state.root(),
-      scope = { include = scope.include, exclude = scope.exclude },
+      -- Only a cold job outlives this plan. Keep an independent copy of
+      -- the two lists consumed by the worker, without unrelated extensions.
+      scope = Host.copy({ include = scope.include, exclude = scope.exclude }),
       out_dir = out_dir,
       -- Different scopes share only validated source locations, never outputs.
       index_path = project_cache .. "/.rows-" .. Host.sha256(cc):sub(1, 32),

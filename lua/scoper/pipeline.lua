@@ -103,7 +103,7 @@ function M.write_filtered_compile_commands(opts)
     elseif
       not res.stale_source and (not job or Cdb.same_stamp(job.meta.source, Cdb.stamp(job.cc)))
     then
-      return finish(res, selection)
+      return finish(res, selection, job and job.context)
     else
       failure = "compile_commands.json kept changing while filtering"
     end
@@ -138,9 +138,10 @@ local function worker_status()
   }
 end
 
-function finish(res, selection)
-  local context
-  context, selection = M.context_key(selection)
+function finish(res, selection, context)
+  if not context then
+    context, selection = M.context_key(selection)
+  end
   M._last_result = vim.tbl_extend("force", vim.deepcopy(res), {
     context_key = context,
     mode = M.mode(),
@@ -224,19 +225,79 @@ function M.cancel_workers(user_request, except_context)
   return cancelled
 end
 
--- Calls cb(result) on the main loop, exactly once. A new operation can
--- supersede old requests before their process exit callbacks are delivered.
-local function run_in_background(job, cb, opts)
+-- A scheduled exit callback may never run during editor shutdown. Stop all
+-- children before removing their private files and never replay a reload.
+local leaving, exit_hook = false, nil
+local function on_leave()
+  leaving = true
+  M.cancel_workers(true)
+  local deadline = vim.uv.hrtime() + 250e6
+  for worker in pairs(live_workers) do
+    local budget = math.floor((deadline - vim.uv.hrtime()) / 1e6)
+    if worker.process and budget > 0 then pcall(worker.process.wait, worker.process, budget) end
+    worker.cleanup("cancelled")
+  end
+end
+
+-- Identical in-flight jobs can share a process, but each listener validates
+-- its own context on delivery. Never couple strict startup to a longer timeout
+-- or to a request that may run a synchronous fallback.
+local function run_in_background(job, callback, opts)
+  local strict = opts and opts.no_sync == true or false
+  local timeout = WORKER_TIMEOUT_MS
+  if strict then timeout = math.min(timeout, (config().lsp or {}).prepare_timeout_ms or 5000) end
+  for pending in pairs(live_workers) do
+    if
+      not pending.cancelled
+      and pending.context == job.context
+      and pending.strict == strict
+      and pending.timeout == timeout
+      and pending.out_dir == job.out_dir
+      and pending.old_digest == job.old_digest
+      and Cdb.same_stamp(pending.stamp, job.meta.source)
+    then
+      table.insert(pending.listeners, callback)
+      return
+    end
+  end
   local started = vim.uv.hrtime()
-  local worker = { started = started, source = job.cc, context = job.context }
+  local worker = {
+    started = started,
+    source = job.cc,
+    context = job.context,
+    stamp = job.meta.source,
+    out_dir = job.out_dir,
+    old_digest = job.old_digest,
+    strict = strict,
+    timeout = timeout,
+    listeners = { callback },
+  }
   latest_worker = worker
+  local function cb(result)
+    if leaving then return end
+    if #worker.listeners == 1 then return callback(result) end
+    for i, listener in ipairs(worker.listeners) do
+      -- An earlier listener can replace the output before the next delivery.
+      if
+        i > 1
+        and result.dir
+        and not Cdb.same_stamp(result.out_stamp, Cdb.stamp(result.dir .. "/compile_commands.json"))
+      then
+        result = { stale_output = true }
+      end
+      local ok, err = pcall(listener, result)
+      if not ok then
+        vim.notify("Scoper: preparation callback failed: " .. tostring(err), vim.log.levels.ERROR)
+      end
+    end
+  end
   local directory, job_path, result_path
   local function cleanup(outcome)
     live_workers[worker] = nil
     if directory then
-      os.remove(job_path)
-      os.remove(result_path)
-      vim.uv.fs_rmdir(directory)
+      -- A killed companion may have left its result's temporary sibling.
+      -- Only the private mkdtemp directory belongs to this process.
+      vim.fn.delete(directory, "rf")
     end
     if worker == latest_worker then
       last_worker = { outcome = outcome, ms = math.floor((vim.uv.hrtime() - started) / 1e6) }
@@ -244,7 +305,7 @@ local function run_in_background(job, cb, opts)
     end
   end
   local function run_here(why)
-    if opts and opts.no_sync then
+    if strict then
       cleanup("failed (" .. why .. ")")
       return cb({ info = "background preparation failed: " .. why, reason = "worker_failed" })
     end
@@ -279,15 +340,21 @@ local function run_in_background(job, cb, opts)
   job_path, result_path = directory .. "/request.json", directory .. "/result.json"
   local wrote, write_error = Util.atomic_write(job_path, { vim.json.encode(job) })
   if not wrote then return run_here(write_error) end
-  local timeout = WORKER_TIMEOUT_MS
-  if opts and opts.no_sync then
-    timeout = math.min(timeout, (config().lsp or {}).prepare_timeout_ms or 5000)
-  end
   local ok, err = pcall(function()
-    local cmd = M._worker_cmd(job_path, result_path)
+    if not exit_hook then
+      exit_hook = vim.api.nvim_create_autocmd("VimLeavePre", { once = true, callback = on_leave })
+    end
+    worker.cleanup = cleanup
     live_workers[worker] = true
+    local cmd = M._worker_cmd(job_path, result_path)
+    if leaving then return end
+    if worker.cancelled then
+      cleanup("cancelled")
+      return cb({ obsolete = true, cancelled = worker.user_request })
+    end
     worker.process = vim.system(cmd, { text = true, timeout = timeout }, function(proc)
       vim.schedule(function()
+        if leaving then return end
         if worker.cancelled then
           cleanup("cancelled")
           return cb({ obsolete = true, cancelled = worker.user_request })
@@ -329,8 +396,9 @@ end
 -- warm/no-preparation result. Obsolete context results set the fifth value;
 -- successful delivery also provides the validated selection and context key.
 function M._filter_async(cb, opts)
-  local function deliver(res, selection)
-    local dir, info, changed, stale, resolved, context = finish(res, selection)
+  if leaving then return end
+  local function deliver(res, selection, validated)
+    local dir, info, changed, stale, resolved, context = finish(res, selection, validated)
     return cb(dir, info, changed, stale, nil, resolved, context, nil, res.reason)
   end
   local function attempt(retries, selection)
@@ -371,7 +439,7 @@ function M._filter_async(cb, opts)
         return deliver({ info = "compile_commands.json kept changing while filtering" }, resolved)
       end
       if r.dir then r.source_stamp = job.meta.source end
-      deliver(r, resolved)
+      deliver(r, resolved, current)
     end, opts)
   end
   attempt(1, opts and opts.selection)
