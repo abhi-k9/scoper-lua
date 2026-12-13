@@ -118,6 +118,8 @@ function M.run(job)
   if source_changed(job) then return stale_result() end
   if not encoded then
     return {
+      reason = "invalid_database",
+      source = job.cc,
       info = "compile_commands.json is not valid JSON or is not a compilation database: "
         .. tostring(kept),
     }

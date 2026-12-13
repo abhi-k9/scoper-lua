@@ -397,16 +397,28 @@ end
 function M._start_reload(done, opts)
   local root = Path.key(State.root())
   local context, selection = Pipeline.context_key()
-  M._filter_async(function(dir, info, changed, _, obsolete, resolved, current)
+  M._filter_async(function(dir, info, changed, _, obsolete, resolved, current, cancelled, reason)
     local ok, err = pcall(function()
       -- No client has been stopped yet. Leaving the project cancels this
       -- request; done() still services an independent reload queued there.
-      if stale_reload(opts) or Path.key(State.root()) ~= root then return done() end
+      if cancelled or stale_reload(opts) or Path.key(State.root()) ~= root then return done() end
       if not obsolete and not current then
         current, resolved = Pipeline.context_key()
       end
       if obsolete or current ~= context then
         queue_reload(opts)
+        return done()
+      end
+      -- Generators sometimes truncate before writing. Keep working clients
+      -- attached while the watcher waits for the next complete generation.
+      -- A replay after stopping clients must still finish its reattachment.
+      if opts.auto and not opts._resume and reason == "invalid_database" and #our_clients() > 0 then
+        vim.notify(
+          "Scoper LSP: "
+            .. info
+            .. ". Keeping clangd running. Regenerate the database or retry with :ScoperLspReload.",
+          vim.log.levels.WARN
+        )
         return done()
       end
       restart(done, opts, current, cmd_from(dir, info, changed, nil, resolved))
@@ -717,9 +729,13 @@ local function install_prepare_gate()
           return on_dir(root)
         end
         local context, selection = Pipeline.context_key()
-        M.prepare(function(dir, info, changed, _, obsolete)
+        M.prepare(function(dir, info, changed, _, obsolete, _, _, cancelled)
           if finished then return end
           if generation ~= M._auto_generation or not current_buffer() then return complete() end
+          if cancelled then
+            M._startup = { state = "cancelled", reason = "run :ScoperLspReload to retry" }
+            return complete()
+          end
           -- An earlier waiter may have changed scopes or selected a different build.
           local current_context, resolved_selection = Pipeline.context_key()
           if obsolete or context ~= current_context then
@@ -813,6 +829,15 @@ function M.prepare(callback, context, selection)
       end
     end
   end, { no_sync = true, selection = selection })
+end
+
+-- Only cancel background preparation. A restart that has already stopped
+-- clients must finish reattaching their buffers.
+function M.cancel_preparation()
+  if not Pipeline.cancel_workers(true) then return false end
+  M._preparing = nil
+  M._pending = false
+  return true
 end
 
 function M.dispose()

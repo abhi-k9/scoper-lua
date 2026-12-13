@@ -133,6 +133,8 @@ function M.plan(state, cache, mode, selection, context_key, opts)
       ),
       changed = false,
       reason = copy and "selected" or "cached",
+      out_stamp = meta.out_stamp,
+      source_stamp = source,
       source = cc,
       kept = meta.kept,
       total = meta.total,
