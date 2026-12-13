@@ -683,7 +683,10 @@ active integration. The session and unsaved edits survive another `setup()`.
 To measure the added cost of unchanged status reads and idle observations,
 run `nvim --headless -i NONE -u NONE -l validation/lifecycle.lua /path/to/baseline`
 from the checkout. It alternates fresh editors and asserts one resolver call
-per setup across both measurement loops.
+per setup across both measurement loops. In the [Linux sample](../validation/linux-lifecycle.json)
+the median paired overhead was 0.87 µs per status snapshot and 1.84 µs per
+idle event. Each of the 11 pairs timed 10,000 calls per operation. With
+nearest-rank p95, the 95th percentile is the largest of those 11 means.
 
 ## Limitations
 
