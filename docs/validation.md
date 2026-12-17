@@ -191,6 +191,20 @@ or project before callback delivery. The CLI workflow checks
 the final persisted winner and all four visible membership decisions after
 a versioned write race.
 
+### Worker synchronization
+
+The gated child owns publication of `result.json.ready`. The parent may read
+it as soon as the name exists, so the child writes the PID and both path
+fields to a sibling, checks the write and close, then renames it into place.
+Both readers validate the record once. The regression holds the child
+before its first write and checks visibility and cancellation at that point.
+
+The parent signals release. These signals and the state writers' ready and
+start barriers are checked only for existence. The pipeline owns the private
+job directory and removes it after worker exit, including on cancellation
+and editor shutdown. Readers of the production worker result and the exit
+fixture's PID report wait for successful process exit before opening them.
+
 ## Live clangd check
 
 Run from the checkout with absolute paths to trusted executables. The second

@@ -1,17 +1,21 @@
 -- Run the production worker and pause at a real I/O boundary. The parent can
 -- replace a source, race two publishers, kill a child or delay exit delivery.
 local script, request, result, stage = arg[1], arg[2], arg[3], arg[4]
+local Gate = dofile(vim.fs.dirname(arg[0]) .. "/worker_gate.lua")
+local hold = arg[5] == "hold-write"
 local function pause(detail, destination)
-  assert(
-    vim.fn.writefile(
-      { tostring(vim.fn.getpid()), detail or "", destination or "" },
-      result .. ".ready"
-    ) == 0
-  )
-  assert(vim.wait(20000, function()
-    return vim.uv.fs_stat(result .. ".release") ~= nil
-  end, 10))
-  os.remove(result .. ".release")
+  if hold then
+    -- Stop at the first byte of the readiness record, after mkstemp.
+    local write = vim.uv.fs_write
+    vim.uv.fs_write = function(...)
+      vim.uv.fs_write = write
+      Gate.signal(result .. ".writing")
+      Gate.wait(result .. ".continue", 20000)
+      return write(...)
+    end
+  end
+  Gate.publish(result, detail, destination)
+  Gate.wait(result .. ".release", 20000)
 end
 
 if stage == "filter" then
