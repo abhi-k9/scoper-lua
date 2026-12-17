@@ -305,24 +305,35 @@ end
 -- For tools discovered implicitly, skip relative PATH entries and binaries
 -- inside the workspace (including links into it). Passing an absolute path
 -- to the process API also avoids Windows' implicit cwd search.
-function M.find_program(name, root, path)
+-- A package manager can point to a native binary behind a launcher. Apply
+-- the same workspace checks to it before considering the next PATH entry.
+function M.find_program(name, root, path, alternate)
   local uv = Platform.uv
   local separator = M.is_windows and ";" or ":"
   local cwd = uv.cwd()
   root = root or cwd
+  local function trusted(candidate)
+    local stat = candidate and uv.fs_stat(candidate)
+    if
+      not stat
+      or stat.type ~= "file"
+      or (not M.is_windows and not uv.fs_access(candidate, "X"))
+    then
+      return
+    end
+    local real = uv.fs_realpath(candidate)
+    local function inside(base)
+      return base
+        and (M.is_under(candidate, base) or M.is_under(real, uv.fs_realpath(base) or base))
+    end
+    if real and not inside(root) and not inside(cwd) then return candidate end
+  end
   for directory in (path or ""):gmatch("[^" .. separator .. "]+") do
     if M.is_windows then directory = directory:gsub('^"(.*)"$', "%1"):gsub("\\", "/") end
     if M.is_absolute(directory) then
-      local candidate = M.absolute(name, directory)
-      local stat = uv.fs_stat(candidate)
-      if stat and stat.type == "file" and (M.is_windows or uv.fs_access(candidate, "X")) then
-        local real = uv.fs_realpath(candidate)
-        local function inside(base)
-          return base
-            and (M.is_under(candidate, base) or M.is_under(real, uv.fs_realpath(base) or base))
-        end
-        if real and not inside(root) and not inside(cwd) then return candidate end
-      end
+      local program = trusted(M.absolute(name, directory))
+      if not program and alternate then program = trusted(alternate(directory)) end
+      if program then return program end
     end
   end
 end
