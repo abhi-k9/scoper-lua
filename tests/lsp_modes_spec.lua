@@ -75,6 +75,30 @@ describe("Scoper compilation integration policy", function()
     opts.lsp.mode = name
     Scoper.setup(opts)
   end
+  it("uses a server-only PATH for bare clangd and forwards the environment unchanged", function()
+    local sdk = Path.normalize(data .. "/tool store")
+    local program = sdk .. (Path.is_windows and "/clangd.exe" or "/clangd")
+    vim.fn.mkdir(sdk, "p")
+    assert(vim.fn.writefile({ "fixture" }, program) == 0)
+    assert(vim.uv.fs_chmod(program, 493))
+    local override = { KEEP = "yes", [Path.is_windows and "Path" or "PATH"] = sdk }
+    vim.lsp.config.clangd = { cmd = { "clangd", "--log=error" }, cmd_env = override }
+    vim.fn.executable = function()
+      return 0
+    end
+    local original_path = vim.env.PATH
+    mode("selected", { lsp = { clangd_args = {} } })
+    local cfg = vim.lsp.config.clangd
+    local launched
+    vim.lsp.rpc.start = function(argv, _, opts)
+      launched = argv
+      assert.same(override, opts.env)
+    end
+    cfg.cmd({}, { root_dir = root, cmd_env = cfg.cmd_env })
+    assert.same({ program, "--compile-commands-dir=" .. root, "--log=error" }, launched)
+    assert.equals(original_path, vim.env.PATH)
+  end)
+
   it("leaves native and disabled clangd command ownership untouched", function()
     local command = function() end
     local resolved = 0

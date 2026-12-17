@@ -1,6 +1,7 @@
 -- Model Mason's Windows launcher on every OS. No .cmd file should run.
 local Path = require("scoper.path")
 local root, mason, pkg, bin, target, old_settings, old_registry
+local receipt, receipt_path
 local sep = Path.is_windows and ";" or ":"
 
 local function write(path)
@@ -11,27 +12,40 @@ local function write(path)
 end
 
 local function resolve(path, project)
-  return Path.find_program("clangd.exe", project or root .. "/project", path or bin, function(dir)
-    return require("scoper.mason").clangd(dir)
-  end)
+  return Path.find_program(
+    "clangd.exe",
+    project or root .. "/project",
+    path or bin,
+    require("scoper.mason").clangd
+  )
 end
 
 describe("Mason clangd discovery", function()
   before_each(function()
     root = Path.normalize(vim.fn.tempname())
-    mason = root .. "/tool store"
+    mason = root .. "/tool store λ"
     pkg, bin = mason .. "/packages/clangd", mason .. "/bin"
     target = "release A/bin/clangd.exe"
     write(bin .. "/clangd.cmd")
     write(pkg .. "/" .. target)
     old_settings, old_registry = package.loaded["mason.settings"], package.loaded["mason-registry"]
     package.loaded["mason.settings"] = { current = { install_root_dir = mason } }
-    local receipt = {
+    receipt_path = write(pkg .. "/mason-receipt.json")
+    receipt = {
+      get_name = function()
+        return "clangd"
+      end,
+      get_schema_version = function()
+        return "2.0"
+      end,
       get_links = function()
         return { bin = { ["clangd.cmd"] = target } }
       end,
     }
     local package_info = {
+      get_receipt_path = function()
+        return receipt_path
+      end,
       get_install_path = function()
         return pkg
       end,
@@ -69,8 +83,58 @@ describe("Mason clangd discovery", function()
     assert.is_nil(resolve())
   end)
 
+  it("requires a matching package and a known receipt schema", function()
+    local expected = pkg .. "/" .. target
+    receipt.get_schema_version = function()
+      return "1.1"
+    end
+    assert.equals(expected, resolve())
+    receipt.get_schema_version = function()
+      return "1.0"
+    end
+    receipt.get_links = function()
+      return { bin = { clangd = target:gsub("/", "\\") } }
+    end
+    assert.equals(expected, resolve())
+    receipt.get_name = function()
+      return "clang"
+    end
+    assert.is_nil(resolve())
+    receipt.get_name = function()
+      return "clangd"
+    end
+    receipt.get_schema_version = function()
+      return "9.0"
+    end
+    assert.is_nil(resolve())
+    receipt.get_schema_version = function()
+      return "1.0"
+    end
+    receipt.get_links = function()
+      return {}
+    end
+    assert.is_nil(resolve())
+  end)
+
+  it("rejects unsafe spellings even when normalization would find a real program", function()
+    for _, prefix in ipairs({ "/", "../clangd/", "dir\\..\\", "./", "C:", "\\\\server\\", "bad\0" }) do
+      target = prefix .. "release A/bin/clangd.exe"
+      assert.is_nil(resolve())
+    end
+    target = "release A/bin/clangd.exe/"
+    assert.is_nil(resolve())
+  end)
+
+  it("skips a missing receipt and one linked outside the install", function()
+    assert.equals(0, vim.fn.delete(receipt_path))
+    assert.is_nil(resolve())
+    local external = write(root .. "/foreign.json")
+    if vim.uv.fs_symlink(external, receipt_path) then assert.is_nil(resolve()) end
+  end)
+
   it("rejects a workspace package and targets outside the package", function()
     assert.is_nil(resolve(bin, root))
+    assert.is_nil(resolve("." .. sep .. "bin"))
     write(mason .. "/packages/clangd.exe")
     target = "../clangd.exe"
     assert.is_nil(resolve())

@@ -143,6 +143,26 @@ local function ours(dir)
   return Path.is_under(dir, root) or Path.is_under(root, dir)
 end
 
+local function server_path(env)
+  if not env then return end
+  local path = env.PATH
+  if path ~= nil then return path end
+  if Path.is_windows then
+    for key, value in pairs(env) do
+      if key:lower() == "path" then return value end
+    end
+  end
+end
+
+local function find_clangd(root, path)
+  return Path.find_program(
+    Path.is_windows and "clangd.exe" or "clangd",
+    root or State.root(),
+    path or vim.env.PATH,
+    Path.is_windows and require("scoper.mason").clangd or nil
+  )
+end
+
 -- clangd's cmd. The config is global, so this decides per client at spawn
 -- time: clangd for this project gets the latest scoped cmd, clangd for
 -- another project's root the plain flags.
@@ -154,12 +174,7 @@ local function spawn(dispatchers, config)
   -- A bare clangd on Windows can resolve to a program in the project
   -- even when it is absent from PATH. Preserve explicit trusted argv.
   if cmd[1] == "clangd" then
-    local program = Path.find_program(
-      Path.is_windows and "clangd.exe" or "clangd",
-      config.root_dir or State.root(),
-      (config.cmd_env or {}).PATH or vim.env.PATH,
-      Path.is_windows and require("scoper.mason").clangd or nil
-    )
+    local program = find_clangd(config.root_dir, server_path(config.cmd_env))
     if program then
       cmd = vim.deepcopy(cmd)
       cmd[1] = program
@@ -185,6 +200,18 @@ local function automatic_enabled(mode)
   return mode ~= "disabled" and mode ~= "native" and (lsp.mode ~= nil or lsp.clangd == true)
 end
 
+local function available(program)
+  if vim.fn.executable(program) == 1 then return true end
+  if program ~= "clangd" then return false end
+  -- executable() sees only the editor environment. A server can have
+  -- its own PATH, or PATHEXT may omit Mason's .cmd extension.
+  local path = server_path((vim.lsp.config.clangd or {}).cmd_env)
+  if path or (Path.is_windows and package.loaded["mason-registry"]) then
+    return find_clangd(nil, path) ~= nil
+  end
+  return false
+end
+
 -- Install `cmd` as this project's clangd command. vim.lsp.enable() quietly
 -- skips a list cmd whose program isn't installed but warns about a failing
 -- function on every C buffer, so install the function only once the executable
@@ -199,7 +226,7 @@ function M._apply(cmd)
   M._cmd, M._cmd_root = cmd, Path.key(State.root())
   if not M._ownership then M._ownership = { cmd = (vim.lsp.config.clangd or {}).cmd } end
   local group = vim.api.nvim_create_augroup("scoper_clangd_cmd", { clear = true })
-  if vim.fn.executable(cmd[1]) == 1 then
+  if available(cmd[1]) then
     vim.lsp.config("clangd", { cmd = spawn })
     M._owned_cmd = spawn
     return
@@ -216,7 +243,7 @@ function M._apply(cmd)
         vim.api.nvim_clear_autocmds({ group = group })
         return
       end
-      if vim.fn.executable(cmd[1]) ~= 1 then return end
+      if not available(cmd[1]) then return end
       vim.lsp.config("clangd", { cmd = spawn })
       M._owned_cmd = spawn
       -- one autocmd per pattern: returning true would delete only this one
