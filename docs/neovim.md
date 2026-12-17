@@ -225,8 +225,11 @@ A manual reload can still fall back to unfiltered discovery.
 For multiple build trees, use an explicit priority list, for example
 `compilation_database = { candidates = { "out/debug", "out/release" } }`.
 A saved selection wins over that list. Use `:ScoperDatabase!` to clear it.
-For Windows, use forward slashes in globs and an absolute argv such as
-`lsp = { mode = "filtered", cmd = { "C:/LLVM/bin/clangd.exe" } }`.
+On Windows, use forward slashes in globs. When Mason is loaded and its bin
+directory is on PATH, Scoper reads the current clangd installation receipt
+and launches the native executable directly. It never runs the batch wrapper.
+An unavailable package or invalid receipt leaves later PATH entries eligible.
+Explicit `lsp.cmd` paths retain priority.
 The default clangd and PATH companion lookup skip relative entries and
 project-local executables. Only configure absolute binaries you trust.
 Bare compiler names in a database do not grant query-driver permission.

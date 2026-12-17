@@ -157,7 +157,8 @@ local function spawn(dispatchers, config)
     local program = Path.find_program(
       Path.is_windows and "clangd.exe" or "clangd",
       config.root_dir or State.root(),
-      (config.cmd_env or {}).PATH or vim.env.PATH
+      (config.cmd_env or {}).PATH or vim.env.PATH,
+      Path.is_windows and require("scoper.mason").clangd or nil
     )
     if program then
       cmd = vim.deepcopy(cmd)
