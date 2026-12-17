@@ -225,13 +225,25 @@ A manual reload can still fall back to unfiltered discovery.
 For multiple build trees, use an explicit priority list, for example
 `compilation_database = { candidates = { "out/debug", "out/release" } }`.
 A saved selection wins over that list. Use `:ScoperDatabase!` to clear it.
-On Windows, use forward slashes in globs. When Mason is loaded and its bin
-directory is on PATH, Scoper reads the current clangd installation receipt
-and launches the native executable directly. It never runs the batch wrapper.
-An unavailable package or invalid receipt leaves later PATH entries eligible.
-Explicit `lsp.cmd` paths retain priority.
-The default clangd and PATH companion lookup skip relative entries and
-project-local executables. Only configure absolute binaries you trust.
+On Windows, use forward slashes in globs.
+
+In selected and filtered modes, a bare `clangd` (including one with extra
+arguments) uses the server's `cmd_env.PATH` or the editor's current PATH at
+each launch. Only absolute entries are searched, in order. Scoper skips
+workspace executables and links into the workspace. An explicit trusted
+absolute command takes precedence.
+
+On Windows, a loaded Mason installation can provide `clangd.cmd` in its
+configured bin directory. At that PATH entry Scoper checks for a native
+`clangd.exe` first, then reads Mason's current installation receipt to
+locate the native program inside the package. It never reads or executes
+the batch file, loads Mason or edits PATH. Missing or invalid packages
+leave later entries eligible. After installing or upgrading clangd, even
+from another editor, run `:ScoperLspReload` to restart a managed client.
+For **no trusted clangd on PATH**, check `:Mason`, the server's PATH
+override and `:echo $PATH`. Repair a broken installation through Mason
+or put a trusted LLVM bin directory on PATH.
+
 Bare compiler names in a database do not grant query-driver permission.
 
 If importing scope defaults is refused, preserve the local edits first.
@@ -729,6 +741,7 @@ directory for each run. Each spec file runs in a separate process. The first run
 needs network access to fetch Plenary. Further runs reuse the test cache.
 
 ```sh
+nvim --headless --noplugin -u NONE -l tests/run.lua tests/mason_clangd_spec.lua
 nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
 nvim --headless --noplugin -u NONE -l tests/run.lua
 ```

@@ -75,6 +75,11 @@ Build selection                                               *scoper-build*
       lsp = { mode = 'filtered', startup = 'prepare' },
     })
 <
+    A bare clangd follows the server or editor PATH at each managed launch.
+    Windows checks loaded Mason's receipt at its bin entry and starts the
+    native program directly. After an upgrade, use :ScoperLspReload. Check
+    :Mason and any cmd_env.PATH override if discovery fails.
+
     An ordered candidate list establishes priority. For a custom server,
     pass lsp.cmd as an argv list with an absolute trusted executable. Leave
     lsp.query_drivers unset unless you trust every matching compiler.

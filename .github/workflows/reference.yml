@@ -163,6 +163,14 @@ jobs:
         env:
           SCOPER_EXECUTABLE: ${{ steps.tools.outputs.cli }}
         run: *strict-publication
+      - name: Check out Mason for the Windows launch test
+        if: matrix.neovim == 'v0.13.0' && runner.os == 'Windows'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: mason-org/mason.nvim
+          ref: 2a6940af80375532e5e9e7c1f2fc6319a1b7a69d
+          path: mason.nvim
+          persist-credentials: false
       - name: Exercise real clangd startup and project isolation when installed
         if: matrix.neovim == 'v0.13.0' && (runner.os == 'Windows' || runner.os == 'Linux')
         shell: python
@@ -187,6 +195,9 @@ jobs:
                          "NONE", "-l", "validation/clangd_lifecycle.lua", clangd]
               for args in ([], [os.environ["COMPANION"]]):
                   subprocess.run(command + args, check=True, timeout=90)
+              if os.name == "nt":
+                  subprocess.run(command + [os.environ["COMPANION"], Path("mason.nvim").resolve()],
+                                 check=True, timeout=90)
       # Run the adapter and comparative benchmarks once, with the same runtime
       # and runner for both revisions. Other platforms exercise correctness.
       - name: Set up Node for Fresh prompt tests

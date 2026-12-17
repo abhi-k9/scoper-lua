@@ -56,6 +56,53 @@ local function ready(buf, expected)
   return client.id
 end
 
+-- Use the real registry and receipt reader with a local, offline package.
+-- Restrict only the server PATH so a system clangd cannot hide a lookup bug.
+local function mason_server(path)
+  vim.opt.runtimepath:prepend(path)
+  local store = base .. "/Mason tools λ"
+  package.loaded["fixture-registry"] = { clangd = "fixture-registry.clangd" }
+  package.loaded["fixture-registry.clangd"] = {
+    schema = "registry+v1",
+    name = "clangd",
+    description = "Offline fixture",
+    homepage = "https://example.org",
+    licenses = {},
+    languages = {},
+    categories = {},
+    source = { id = "pkg:generic/clangd@1.0.0", build = { run = "exit 1" } },
+    bin = { clangd = "unused" },
+  }
+  require("mason").setup({
+    install_root_dir = store,
+    registries = { "lua:fixture-registry" },
+    PATH = "skip",
+  })
+  local registry = require("mason-registry")
+  assert(registry.refresh())
+  local pkg = registry.get_package("clangd")
+  local target = "release A/bin/clangd.exe"
+  local exe = vim.fs.joinpath(pkg:get_install_path(), target)
+  vim.fn.mkdir(vim.fs.dirname(exe), "p")
+  vim.fn.mkdir(store .. "/bin", "p")
+  assert(vim.uv.fs_copyfile(clangd, exe))
+  assert(vim.fn.writefile({ "@exit /b 1" }, store .. "/bin/clangd.cmd") == 0)
+  local receipt = {
+    name = "clangd",
+    schema_version = "2.0",
+    links = { bin = { ["clangd.cmd"] = target } },
+  }
+  assert(vim.fn.writefile({ vim.json.encode(receipt) }, pkg:get_receipt_path()) == 0)
+  local start = vim.lsp.rpc.start
+  vim.lsp.rpc.start = function(argv, ...)
+    assert(Path.key(argv[1]) == Path.key(exe), vim.inspect(argv))
+    assert(vim.tbl_contains(argv, "--background-index=false"))
+    print("Launching receipted clangd: " .. vim.inspect(argv))
+    return start(argv, ...)
+  end
+  return { PATH = store .. "/bin" }
+end
+
 local function exercise()
   source(root)
   source(sibling)
@@ -64,7 +111,13 @@ local function exercise()
   vim.lsp.config("clangd", {
     root_markers = { ".probe" },
     filetypes = { "cpp" },
-    cmd = { clangd, "-j=2", "--enable-config=false", "--background-index=false" },
+    cmd_env = arg[3] and mason_server(arg[3]) or nil,
+    cmd = {
+      arg[3] and "clangd" or clangd,
+      "-j=2",
+      "--enable-config=false",
+      "--background-index=false",
+    },
   })
   local scoper, state, lsp = require("scoper"), require("scoper.state"), require("scoper.lsp")
   local pipeline = require("scoper.pipeline")

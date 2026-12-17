@@ -207,3 +207,11 @@ switches Debug to Release and verifies one new client, a stable sibling
 client and no restart on an unchanged automatic refresh. Each build launches
 one worker. The Neovim 0.13 Linux and Windows jobs run both commands when
 the system clangd executable is installed.
+
+On Windows, append a third argument to the second command for the path
+to the pinned mason.nvim checkout (see the reference workflow). This run
+copies the real server into a temporary versioned package, restricts the
+server PATH to Mason's bin and checks the executable and flags at the RPC
+boundary before forwarding the launch. The registry fixture works offline.
+Run `tests/mason_clangd_spec.lua` for receipt validation and PATH ordering
+on any OS, and `tests/lsp_modes_spec.lua` for server environment overrides.
