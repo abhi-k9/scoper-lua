@@ -1,6 +1,7 @@
 local uv = require("uv")
 local Json = require("cli.json")
 local Path = require("scoper.path")
+local Protocol = require("cli.protocol")
 local M = {}
 local function executable(root)
   local name = Path.is_windows and "rg.exe" or "rg"
@@ -27,26 +28,6 @@ local function spawn(options, on_exit, root)
   return uv.spawn(program, options, on_exit)
 end
 
-function M.binary(value)
-  if Json.valid_utf8(value) then return value end
-  return { bytes = require("openssl").base64(value, true):gsub("%s", "") }
-end
-function M.path(value)
-  if
-    type(value) == "table"
-    and type(value.bytes) == "string"
-    and require("cli.host").count(value) == 1
-  then
-    local ok, bytes = pcall(require("openssl").base64, value.bytes, false)
-    if ok and bytes and require("openssl").base64(bytes, true):gsub("%s", "") == value.bytes then
-      return bytes
-    end
-  end
-  if type(value) ~= "string" then
-    require("cli.project").fail("expected a path string or base64 bytes")
-  end
-  return value
-end
 function M.available(root)
   local success = false
   local handle = spawn({ args = { "--version" }, stdio = { nil, nil, nil } }, function(code, sig)
@@ -149,7 +130,7 @@ local function run(root, args, separator, row, flush)
   return true
 end
 function M.run(project, op, input, emit, flush, encoded_match)
-  local fail = require("cli.project").fail
+  local fail = Protocol.fail
   local grep = op == "grep"
   local rg_json = grep and require("cli.rg_json")
   local args = { "--no-config", "--color", "never" }
@@ -224,7 +205,7 @@ function M.run(project, op, input, emit, flush, encoded_match)
     local event = Json.decode(line)
     local data = event.data
     if event.type == "begin" then
-      accept = eligible(data.path.text or M.path(data.path))
+      accept = eligible(data.path.text or Protocol.path(data.path))
     elseif event.type == "match" and accept then
       record({
         type = "match",

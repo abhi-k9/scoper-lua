@@ -43,7 +43,11 @@ function M.keys(t)
   return keys
 end
 function M.count(t)
-  return #M.keys(t)
+  local n = 0
+  for _ in pairs(t) do
+    n = n + 1
+  end
+  return n
 end
 function M.contains(t, v)
   for _, item in ipairs(t) do

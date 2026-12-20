@@ -17,7 +17,7 @@ SHARED = (
 )
 CLI = (
     "arguments", "command", "completion", "host", "json", "main", "normalize",
-    "platform", "project", "rg_json", "search", "vendor/encoder", "vendor/glob",
+    "platform", "project", "protocol", "rg_json", "search", "vendor/encoder", "vendor/glob",
 )
 RUNTIME_NOTICES = (
     "libuv", "lpeg", "lua-compat-5.3", "lua-openssl", "lua-zlib", "luajit",

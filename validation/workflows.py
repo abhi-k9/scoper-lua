@@ -126,7 +126,22 @@ def exercise(executable, nvim):
             path = invoke("grep", "-e", "magic")["records"][0]["path"]
             decoded = os.fsencode(path) if isinstance(path, str) else base64.b64decode(path["bytes"])
             assert decoded == unusual
+            paths = [entry["path"] for entry in invoke("files")["records"]]
+            assert path in paths
             os.unlink(unusual)
+            # argv and metadata must also produce decodable envelopes, even
+            # on filesystems that reject creating a non-UTF-8 filename.
+            error = invoke(b"--invalid-\xff", expected=2)
+            assert r"\xff" in error["message"]
+            if isinstance(path, dict):
+                why = invoke("scope", "explain", unusual)
+                assert why["path"] == path
+                bad_root = os.fsencode(base) + b"/root-\xff"
+                os.mkdir(bad_root)
+                status = invoke("--project-root", bad_root, "status")
+                assert base64.b64decode(status["root"]["bytes"]) == bad_root
+                header = invoke("--project-root", bad_root, "files", "--jsonl", machine=False)
+                assert json.loads(header.splitlines()[0])["project_root"] == status["root"]
 
         # A record can span many pipe reads. Plain output needs its own
         # delimiter when the final source line has none.

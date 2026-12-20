@@ -1,7 +1,7 @@
 -- Preserve JSON null and the empty object/array distinction across Lua hosts.
 local encode_scalar = require("cli.vendor.encoder")()
 local Codec = require("scoper.json_codec")
-local M = { null = newproxy(), raw = Codec.raw }
+local M = { null = newproxy(), raw = Codec.raw, scalar = encode_scalar }
 local object = {}
 function M.object()
   return setmetatable({}, object)

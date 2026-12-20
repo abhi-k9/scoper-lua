@@ -5,7 +5,8 @@ local Path = require("scoper.path")
 local Scope = require("scoper.scope")
 local Project = require("cli.project")
 local Host = require("cli.host")
-local fail = Project.fail
+local Protocol = require("cli.protocol")
+local fail = Protocol.fail
 local function object(value, name, fields)
   if type(value) ~= "table" or Json.is_list(value) then fail(name .. " must be an object") end
   for key in pairs(value) do
@@ -13,11 +14,7 @@ local function object(value, name, fields)
   end
 end
 
-local function path_value(value, name)
-  if type(value) ~= "string" or value == "" or value:find("%z") then
-    fail(name .. " must be a nonempty path without NUL")
-  end
-end
+local path_value = Protocol.text
 
 local function strings(value, name)
   if not Json.is_list(value) then fail(name .. " must be an array") end
@@ -43,9 +40,6 @@ local function match(op, root, input, definition, enabled, format)
   if op == "scope.explain" then
     local result = Scope.explain(definition, root, input.path, enabled)
     if format ~= "json" then return Scope.describe(result) end
-    local binary = require("cli.search").binary
-    result.path = binary(result.path)
-    if result.relative then result.relative = binary(result.relative) end
     return result
   end
   if op == "scope.match" then
@@ -102,11 +96,11 @@ local function validate(op, input)
       if kind == "paths" then
         if not Json.is_list(value) then fail(key .. " must be an array") end
         for i, v in ipairs(value) do
-          value[i] = require("cli.search").path(v)
+          value[i] = Protocol.path(v)
           path_value(value[i], key)
         end
       elseif kind == "path" then
-        input[key] = require("cli.search").path(value)
+        input[key] = Protocol.path(value)
         path_value(input[key], key)
       elseif kind == "string" then
         if type(value) ~= "string" or value:find("%z") then
@@ -175,11 +169,11 @@ local function execute(op, root, input, options)
   if op == "files" or op == "grep" then
     local format, records = options.format, {}
     if format == "jsonl" then
-      write(Json.encode({
+      write(Protocol.encode({
         type = "header",
         protocol = 1,
         project_root = root,
-        version = Host.sha256(project.store.version() .. "\0" .. project.store.activation),
+        version = Project.token(project.store),
       }) .. "\n")
     end
     local search = require("cli.search")
@@ -205,17 +199,17 @@ local function execute(op, root, input, options)
           chunks[#chunks + 1] = row .. (format == "null" and "\0" or "\n")
           return
         end
-        row = { type = "file", path = search.binary(row) }
+        row = { type = "file", path = row }
       end
       if format == "json" then
         records[#records + 1] = row
       elseif format == "jsonl" then
-        encoded_row(Json.encode(row))
+        encoded_row(Protocol.encode(row))
       else
-        local text = search.path(row.text)
+        local text = Protocol.path(row.text)
         if text:sub(-1) ~= "\n" then text = text .. "\n" end
         chunks[#chunks + 1] = ("%s:%d:%d:%s"):format(
-          search.path(row.path),
+          Protocol.path(row.path),
           row.line,
           row.column,
           text
@@ -230,7 +224,9 @@ local function execute(op, root, input, options)
       format ~= "json" and flush,
       (format == "json" or format == "jsonl") and encoded_row
     )
-    if format == "jsonl" then write(Json.encode({ type = "summary", count = count }) .. "\n") end
+    if format == "jsonl" then
+      write(Protocol.encode({ type = "summary", count = count }) .. "\n")
+    end
     local exit = op == "grep" and count == 0 and 1 or 0
     if format == "json" then return { records = records, count = count }, exit end
     return nil, exit
@@ -299,12 +295,12 @@ function M.run(args)
     end
     format = format or Arguments.error_format(args)
     if format == "json" or format == "jsonl" then
-      write(Json.encode({
+      write(Protocol.encode({
         protocol = 1,
         id = id,
         ok = false,
         type = format == "jsonl" and "error" or nil,
-        error = { code = result.code, message = result.message },
+        error = { code = result.code, message = Protocol.diagnostic(result.message) },
       }) .. "\n")
     else
       io.stderr:write(result.message, "\n")
@@ -313,7 +309,7 @@ function M.run(args)
   end
   if result ~= nil then
     if format == "json" then
-      write(Json.encode({ protocol = 1, id = id, ok = true, result = result }) .. "\n")
+      write(Protocol.encode({ protocol = 1, id = id, ok = true, result = result }) .. "\n")
     else
       write(display(result) .. "\n")
     end

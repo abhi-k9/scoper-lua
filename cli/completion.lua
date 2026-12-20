@@ -12,5 +12,5 @@ return function(shell)
       .. words
       .. "' -split ' ' | Where-Object { $_ -like \"$wordToComplete*\" } }"
   end
-  require("cli.project").fail("unsupported shell")
+  require("cli.protocol").fail("unsupported shell")
 end

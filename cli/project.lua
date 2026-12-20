@@ -3,23 +3,17 @@ local Json = require("cli.json")
 local Path = require("scoper.path")
 local Project = require("scoper.project_config")
 local M = {}
-function M.fail(message, code, status)
-  error({ message = message, code = code or "invalid_input", status = status or 2 }, 0)
-end
-function M.text(value, name)
-  if type(value) ~= "string" or #value == 0 or value:find("%z") then
-    M.fail(name .. " requires a nonempty string without NUL")
-  end
-  return value
-end
-local function token(store)
+local Protocol = require("cli.protocol")
+local fail = Protocol.fail
+
+function M.token(store)
   return Host.sha256((store.version() or "") .. "\0" .. store.activation)
 end
 function M.open(root, directory, read_only)
   local doc, err = Project.read(root)
-  if not doc then M.fail(tostring(err), "invalid_project_config") end
+  if not doc then fail(tostring(err), "invalid_project_config") end
   local defaults, user_err = Project.user()
-  if not defaults then M.fail(tostring(user_err), "invalid_user_config") end
+  if not defaults then fail(tostring(user_err), "invalid_user_config") end
   local config = Project.merge(Host.copy(defaults.settings or {}), doc.settings or {})
   Project.merge(config, defaults.overrides or {})
   local session = require("scoper.session").new({
@@ -35,7 +29,7 @@ function M.open(root, directory, read_only)
   session.default_excludes = config.default_excludes or {}
   session.project_defaults = doc
   local outcome = session.load({ quiet = true })
-  if not outcome.persisted then M.fail(outcome.error or outcome.reason, outcome.reason, 4) end
+  if not outcome.persisted then fail(outcome.error or outcome.reason, outcome.reason, 4) end
   return {
     session = session,
     config = config,
@@ -65,7 +59,7 @@ local function database(project, op, fallback)
         code == "prepare_failed" and ". Regenerate the database and retry database prepare."
         or ". Run database list, then database select PATH."
       )
-    if not fallback then M.fail(message, code, 4) end
+    if not fallback then fail(message, code, 4) end
     local canonical = selected.path and selected.path:match("[^/]+$") == "compile_commands.json"
     local directory = canonical and Host.dirname(selected.path) or nil
     return {
@@ -92,7 +86,7 @@ local function database(project, op, fallback)
       mode,
       selected,
       function()
-        return token(project.store)
+        return M.token(project.store)
       end
     )
     if job then
@@ -141,18 +135,17 @@ local methods = {
   ["database.select"] = "set_database",
   ["database.clear"] = "set_database",
 }
-M.methods = methods
 function M.run(project, op, input, expected)
   local state, store = project.session, project.store
-  local current = token(store)
+  local current = M.token(store)
   if expected ~= nil and expected ~= current then
-    M.fail("project state changed; read it again", "state_conflict", 3)
+    fail("project state changed; read it again", "state_conflict", 3)
   end
-  if op == "scope.toggle" and not expected then M.fail("toggle needs if_version from status") end
+  if op == "scope.toggle" and not expected then fail("toggle needs if_version from status") end
   local name = input.name
   if methods[op] then
     for _, path in ipairs(input.paths or { input.path }) do
-      if not Json.valid_utf8(path) then M.fail("schema v1 requires UTF-8 for saved paths") end
+      if not Json.valid_utf8(path) then fail("schema v1 requires UTF-8 for saved paths") end
     end
   end
   if op == "scope.list" then
@@ -160,7 +153,7 @@ function M.run(project, op, input, expected)
   end
   if op == "scope.show" then
     local scope = state.scope(name or state.active_name())
-    if not scope then M.fail("unknown scope", "missing_scope") end
+    if not scope then fail("unknown scope", "missing_scope") end
     return { name = name or state.active_name(), definition = scope, version = current }
   end
   if op == "exclude.list" or op == "include.list" then
@@ -184,24 +177,24 @@ function M.run(project, op, input, expected)
   end
   if op == "config.export" then
     local ok, err = Project.export_session(state, project.doc.settings, input.overwrite)
-    if not ok then M.fail(tostring(err), "export_failed", 5) end
+    if not ok then fail(tostring(err), "export_failed", 5) end
     return { path = Project.path(project.root) }
   end
   if methods[op] then
     local arg
     if op == "scope.create" or op == "scope.select" or op == "scope.delete" then
-      arg = M.text(name, "name")
+      arg = Protocol.text(name, "name")
     elseif op == "database.select" then
-      arg = M.text(input.path, "path")
+      arg = Protocol.text(input.path, "path")
     elseif op == "scope.enable" or op == "scope.disable" then
       arg = op == "scope.enable"
     elseif op:match("%.add$") or op:match("%.remove$") then
       arg = input.paths
-      if not Json.is_list(arg) or #arg == 0 then M.fail("paths must be a nonempty list") end
+      if not Json.is_list(arg) or #arg == 0 then fail("paths must be a nonempty list") end
       for _, path in ipairs(arg) do
-        M.text(path, "path")
+        Protocol.text(path, "path")
         if op == "exclude.add" and (not path:match("%S") or not Path.valid_glob(path)) then
-          M.fail("invalid exclude: " .. path)
+          fail("invalid exclude: " .. path)
         end
       end
     end
@@ -220,12 +213,12 @@ function M.run(project, op, input, expected)
     local result = state.last_result()
     if not result.persisted then
       local code = result.reason == "conflict" and "state_conflict" or result.reason
-      M.fail(result.error or code, code, (code == "busy" or code == "state_conflict") and 3 or 5)
+      fail(result.error or code, code, (code == "busy" or code == "state_conflict") and 3 or 5)
     end
     if not result.applied and result.reason ~= "unchanged" then
-      M.fail(result.error or result.reason, result.reason)
+      fail(result.error or result.reason, result.reason)
     end
-    result.version, result.scope = token(store), state.active_name()
+    result.version, result.scope = M.token(store), state.active_name()
     if type(first) == "number" then
       result.count = first
       if type(second) == "table" and Json.is_list(second) then result.missing = second end
@@ -245,14 +238,14 @@ function M.run(project, op, input, expected)
   if op:match("^database%.") or op == "lsp.clangd-config" then
     return database(project, op, input.fallback)
   end
-  M.fail("unknown operation", "unsupported_operation")
+  fail("unknown operation", "unsupported_operation")
 end
 
 -- Open failures are part of the report. They must not hide the storage paths
 -- needed to recover from a broken migration or a malformed configuration.
 function M.doctor(root, directory, dest)
   if dest and not Path.is_absolute(Path.normalize(dest)) then
-    M.fail("doctor --to requires an absolute directory")
+    fail("doctor --to requires an absolute directory")
   end
   local storage =
     require("scoper.migration").diagnose(root, directory, dest and Path.normalize(dest))
