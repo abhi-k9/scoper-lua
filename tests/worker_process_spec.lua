@@ -260,6 +260,7 @@ describe("worker process delivery", function()
         report,
       }, { text = true })
       :wait(15000)
+    assert.equals(0, proc.signal, proc.stderr)
     assert.equals(0, proc.code, proc.stderr)
     local dir, worker = unpack(vim.fn.readfile(report))
     local pid = assert(tonumber(worker), "missing worker PID in exit report")

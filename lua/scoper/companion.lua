@@ -23,11 +23,18 @@ function M.resolve(configured)
   if cache and cache.path == path and Cdb.same_stamp(stamp, cache.stamp) then
     return cache.executable, cache.reason
   end
-  local ok, supported = pcall(function()
-    local proc = vim.system({ path, "version", "--json" }, { text = true, timeout = 2000 }):wait()
+  -- A process killed after writing stdout can report code 0 and a signal.
+  -- Fall back for this request without caching an interrupted probe.
+  local ok, proc = pcall(function()
+    return vim.system({ path, "version", "--json" }, { text = true, timeout = 2000 }):wait()
+  end)
+  if not ok or proc.code == 124 or (proc.signal or 0) ~= 0 then
+    return nil, "Scoper executable probe failed: " .. path
+  end
+  local decoded, supported = pcall(function()
     if proc.code ~= 0 then return false end
     local reply = vim.json.decode(proc.stdout)
-    return reply.ok
+    return reply.ok == true
       and reply.protocol == 1
       and vim.tbl_contains(reply.result.protocols, 1)
       -- Earlier workers can publish rows without checking both command forms.
@@ -40,7 +47,7 @@ function M.resolve(configured)
     return nil, "Scoper executable changed during probe: " .. path
   end
   cache = { path = path, stamp = stamp }
-  if ok and supported then
+  if decoded and supported then
     cache.executable = path
   else
     cache.reason = "incompatible Scoper executable: " .. path

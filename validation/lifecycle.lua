@@ -55,7 +55,7 @@ local function sample(cwd)
       },
     })
     :wait()
-  assert(result.code == 0, result.stderr)
+  assert(result.code == 0 and result.signal == 0, result.stderr)
   return vim.json.decode(result.stdout)
 end
 

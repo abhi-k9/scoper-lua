@@ -1,3 +1,11 @@
+local function reply(capability)
+  return vim.json.encode({
+    ok = true,
+    protocol = 1,
+    result = { protocols = { 1 }, capabilities = { capability } },
+  })
+end
+
 describe("companion worker compatibility", function()
   it("ignores implicit workspace tools and relative PATH entries", function()
     local Path = require("scoper.path")
@@ -37,11 +45,7 @@ describe("companion worker compatibility", function()
             if launches == 2 then generation = generation + 1 end
             return {
               code = 0,
-              stdout = vim.json.encode({
-                ok = true,
-                protocol = 1,
-                result = { protocols = { 1 }, capabilities = { "cdb.worker.v2" } },
-              }),
+              stdout = reply("cdb.worker.v2"),
             }
           end,
         }
@@ -62,6 +66,32 @@ describe("companion worker compatibility", function()
     end
   )
 
+  it("rejects interrupted probes even with valid stdout and rechecks the next request", function()
+    local companion = dofile("lua/scoper/companion.lua")
+    local original, calls = vim.system, 0
+    vim.system = function()
+      calls = calls + 1
+      return {
+        wait = function()
+          return {
+            code = calls == 2 and 124 or 0,
+            signal = calls == 1 and 15 or 0,
+            stdout = reply("cdb.worker.v2"),
+          }
+        end,
+      }
+    end
+    local ok, err = pcall(function()
+      assert.is_nil(companion.resolve(vim.v.progpath))
+      assert.is_nil(companion.resolve(vim.v.progpath))
+      assert.is_string(companion.resolve(vim.v.progpath))
+      assert.is_string(companion.resolve(vim.v.progpath))
+      assert.equals(3, calls)
+    end)
+    vim.system = original
+    assert.is_true(ok, err)
+  end)
+
   it("requires the worker with current compilation record validation", function()
     local original = vim.system
     local function resolve(capability)
@@ -71,11 +101,7 @@ describe("companion worker compatibility", function()
           wait = function()
             return {
               code = 0,
-              stdout = vim.json.encode({
-                ok = true,
-                protocol = 1,
-                result = { protocols = { 1 }, capabilities = { capability } },
-              }),
+              stdout = reply(capability),
             }
           end,
         }
