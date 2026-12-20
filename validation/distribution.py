@@ -11,6 +11,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import build
+import dependencies
 import package
 
 
@@ -60,6 +61,33 @@ class Distribution(unittest.TestCase):
                             re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
                             for title in headings
                         })
+
+    def test_install_preserves_link_targets(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            original = root / "original"
+            original.write_bytes(b"keep")
+            try:
+                (root / "runtime").symlink_to(original)
+                (root / "bin").symlink_to(root, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("creating symlinks requires local privileges")
+            for name in ("runtime", "bin/original"):
+                with self.assertRaises(ValueError):
+                    dependencies.publish(root, name, b"new", executable=True)
+            self.assertEqual(original.read_bytes(), b"keep")
+
+    def test_release_rejects_wrong_runtime_before_execution(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            runtime = root / "fake"
+            runtime.write_bytes(b"unverified runtime")
+            with patch.object(package, "host", return_value=("Linux", "x86_64")), \
+                    patch.object(package, "build") as build_cli:
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    package.main(runtime, root / "dist")
+                build_cli.assert_not_called()
+            self.assertEqual(list((root / "dist").iterdir()), [])
 
     def test_offline_build_ignores_unlisted_files_and_refuses_links(self):
         with tempfile.TemporaryDirectory() as folder:

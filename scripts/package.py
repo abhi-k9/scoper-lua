@@ -1,11 +1,9 @@
 """Produce and smoke-test one self-contained offline release archive."""
 import argparse
 import gzip
-import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import subprocess
 import sys
@@ -14,7 +12,8 @@ import tempfile
 import zipfile
 
 from build import BUNDLE, build, source
-from ripgrep import install as install_ripgrep
+from dependencies import LUVI, LUVI_VERSION, host, verify
+from ripgrep import VERSION as RIPGREP_VERSION, install as install_ripgrep
 
 EDITOR = (
     "cdb_worker", "companion", "host", "init", "lsp", "mason", "panel",
@@ -72,17 +71,20 @@ def main(runtime, out):
         tree.mkdir()
         copy_sources(tree)
         (tree / "runtime").mkdir()
-        shutil.copyfile(runtime, tree / "runtime" / ("luvi" + suffix))
+        # Run and ship the same checked bytes, even if the input is replaced.
+        _, luvi_digest = LUVI[host()]
+        staged_runtime = tree / "runtime" / ("luvi" + suffix)
+        staged_runtime.write_bytes(verify(runtime.read_bytes(), luvi_digest))
         binary = tree / "bin" / ("scoper" + suffix)
-        build(runtime, binary)
+        build(staged_runtime, binary)
         probe = json.loads(subprocess.check_output([binary, "version", "--json"]))["result"]
         version = probe["version"]
         rg_target, digest = install_ripgrep(tree)
-        target = "x86_64-unknown-linux-gnu" if platform.system() == "Linux" else rg_target
+        target = "x86_64-unknown-linux-gnu" if host()[0] == "Linux" else rg_target
         (tree / "DEPENDENCIES.json").write_text(json.dumps({
-            "version": version, "target": target, "luvi": "2.15.0",
-            "luvi_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
-            "ripgrep": "15.2.0", "ripgrep_archive_sha256": digest,
+            "version": version, "target": target, "luvi": LUVI_VERSION,
+            "luvi_sha256": luvi_digest,
+            "ripgrep": RIPGREP_VERSION, "ripgrep_archive_sha256": digest,
             "licenses": "licenses/"
         }, indent=2) + "\n", encoding="utf-8")
         output = base / ("scoper-" + version + "-" + target + (".zip" if windows else ".tar.gz"))

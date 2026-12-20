@@ -50,9 +50,10 @@ outputs, credentials and generated archives outside the checkout.
   output on identical fixtures. Keep the host lock unchanged for local checks.
 - [ ] Run `python validation/distribution.py` to check the tracked release
   inventory, links and help tags. Then run
-  `python scripts/package.py --luvi ./luvi --output ./dist`. It unpacks
-  the archive, tests it with an empty PATH and compares an offline rebuild
-  byte for byte before publishing the archive.
+  `python scripts/package.py --luvi ./luvi --output ./dist`. It verifies
+  the pinned Luvi runtime before execution, unpacks the archive, tests it
+  with an empty PATH and compares an offline rebuild byte for byte before
+  publishing the archive.
 - [ ] Verify native platform results and the archive set before release.
   Record the tested revision, editor versions and any skipped coverage.
 

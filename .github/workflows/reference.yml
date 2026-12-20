@@ -270,8 +270,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           files=(scoper-"$version"-aarch64-apple-darwin.tar.gz scoper-"$version"-x86_64-apple-darwin.tar.gz scoper-"$version"-x86_64-pc-windows-msvc.zip scoper-"$version"-x86_64-unknown-linux-gnu.tar.gz)
           sha256sum "${files[@]}" > SHA256SUMS
-          # Refuse stray files rather than uploading unsigned extras.
-          test "$(find . -type f | wc -l)" -eq 5
+          # Carry only the checked names into the upload step.
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/scoper-archives"
       - name: Sign the checksum manifest with build provenance
         id: attest
         uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a
@@ -282,5 +282,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
-          cp "$BUNDLE" dist/SHA256SUMS.sigstore.json
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Scoper $GITHUB_REF_NAME" --notes "Offline Neovim plugin and standalone CLI packages for Linux x86-64, macOS arm64 and x86-64, and Windows x64. Each archive includes ripgrep, the Fresh picker, runtime notices, and sources for an offline rebuild. Verify SHA256SUMS with gh attestation verify, then check the archive hash." dist/*
+          cd dist
+          mapfile -t files < "$RUNNER_TEMP/scoper-archives"
+          sha256sum --check SHA256SUMS
+          cp "$BUNDLE" SHA256SUMS.sigstore.json
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Scoper $GITHUB_REF_NAME" --notes "Offline Neovim plugin and standalone CLI packages for Linux x86-64, macOS arm64 and x86-64, and Windows x64. Each archive includes ripgrep, the Fresh picker, runtime notices, and sources for an offline rebuild. Verify SHA256SUMS with gh attestation verify, then check the archive hash." "${files[@]}" SHA256SUMS SHA256SUMS.sigstore.json
