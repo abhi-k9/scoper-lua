@@ -738,7 +738,9 @@ on PATH. The runner loads the checkout and a pinned copy of
 [Plenary](https://github.com/abhi-k9/plenary.nvim). It isolates the editor
 configuration, clears inherited `SCOPER_STATE_DIR` and uses a temporary data
 directory for each run. Each spec file runs in a separate process. The first run
-needs network access to fetch Plenary. Further runs reuse the test cache.
+needs network access to fetch Plenary. Further runs check the cached clone’s detached
+revision before loading it. If the cache is incomplete or at another revision,
+stop all test runs and use `make clean` before retrying.
 
 ```sh
 nvim --headless --noplugin -u NONE -l tests/run.lua tests/mason_clangd_spec.lua

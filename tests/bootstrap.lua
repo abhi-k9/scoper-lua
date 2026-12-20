@@ -1,11 +1,18 @@
 -- Install the pinned Plenary test runner in the isolated cache. Each runner
 -- stages its own clone so concurrent test runs see only complete installs.
 return function()
-  if pcall(require, "plenary.busted") then return end
   local revision = "8404d4fbc389a6d70f809dc5998b794b0bc227ab"
   local install = vim.fn.stdpath("cache") .. "/test-deps/plenary.nvim-" .. revision
   local function ready(path)
-    return vim.fn.filereadable(path .. "/lua/plenary/busted.lua") == 1
+    -- We always publish a detached clone. Check its identity before any
+    -- require or :runtime can execute a stale checkout under the pinned name.
+    -- The cache remains local trusted storage, not a worktree integrity check.
+    local dir = vim.uv.fs_lstat(path)
+    if not dir or dir.type ~= "directory" then return false end
+    local ok, head = pcall(vim.fn.readfile, path .. "/.git/HEAD", "", 1)
+    return ok
+      and head[1] == revision
+      and vim.fn.filereadable(path .. "/lua/plenary/busted.lua") == 1
       and vim.fn.filereadable(path .. "/plugin/plenary.vim") == 1
   end
   local function fail(message)
@@ -19,7 +26,11 @@ return function()
         vim.opt.rtp:append(install)
         return
       end
-      fail("incomplete Plenary cache: " .. install .. "; remove it when no tests are running")
+      fail(
+        "incomplete or mismatched Plenary cache: "
+          .. install
+          .. "; remove it when no tests are running"
+      )
       return
     end
     local staging = install .. ".tmp-" .. vim.fn.getpid() .. "-" .. vim.uv.hrtime()
