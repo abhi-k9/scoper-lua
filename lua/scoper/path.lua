@@ -378,21 +378,12 @@ function M.is_glob(s)
 end
 
 -- ---------------------------------------------------------------------------
--- Glob matching via vim.glob (lpeg-based, supports **, *, ?, [...], {a,b}).
--- Patterns are compiled once and cached because lpeg compilation isn't free.
---
--- Cache semantics:
---   not present in cache → never tried
---   value == false       → failed to compile (warned once); never matches
---   value is a matcher   → use it
---
--- (The lookup gates on `nil`, not falsiness, so a failed compile isn't
--- retried on every call.)
---
--- On Windows both sides are lower-cased, so `**/Build/**` excludes `build/`.
--- Glob operators are retained while literal letters follow the same folding.
--- ---------------------------------------------------------------------------
-local glob_cache = {}
+-- Validation and matching share successful LPeg compilations. The cache is
+-- process-wide, so bound it even when an editor visits many projects. Active
+-- scope predicates hold their matchers directly and survive FIFO eviction.
+local glob_cache, order, next_slot = {}, {}, 1
+local CACHE_LIMIT = 1024
+
 -- vim.glob rejects the empty segment at the start of a UNC path. Compile
 -- that one separator away, then require and remove the same UNC prefix from
 -- the subject. This keeps UNC patterns distinct from ordinary /root globs.
@@ -400,7 +391,7 @@ local function glob_source(pattern)
   return pattern:sub(1, 2) == "//" and pattern:sub(2) or pattern
 end
 
-local function compiled(pattern)
+local function compiled(pattern, quiet)
   local matcher = glob_cache[pattern]
   if matcher == nil then
     local ok, m = pcall(Platform.compile_glob, glob_source(pattern))
@@ -412,7 +403,13 @@ local function compiled(pattern)
         end,
       }
     end
-    glob_cache[pattern] = matcher
+    -- Validation is silent. Leave invalid input uncached until a real
+    -- matcher requests it, so that first use still warns.
+    if not ok and quiet then return false end
+    local previous = order[next_slot]
+    if previous then glob_cache[previous] = nil end
+    order[next_slot], glob_cache[pattern] = pattern, matcher
+    next_slot = next_slot % CACHE_LIMIT + 1
     if not ok then Platform.warn(("Scoper: invalid glob %q is ignored"):format(pattern)) end
   end
   return matcher
@@ -422,7 +419,7 @@ end
 -- parses it, and the forms exclude_matcher derives from it (trailing or
 -- leading slashes removed).
 local function parses_glob(pattern)
-  return (pcall(Platform.compile_glob, glob_source(pattern)))
+  return compiled(pattern, true) ~= false
 end
 
 function M.valid_glob(pattern)
