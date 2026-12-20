@@ -1,4 +1,6 @@
 """Check release inputs without a network connection or a working Luvi."""
+import ast
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -26,8 +28,18 @@ class Distribution(unittest.TestCase):
         files = {"LICENSE", "README.md", "scripts/build.py"}
         files.update(name for name in self.tracked if name.startswith(areas))
         self.assertCountEqual(package.SOURCE, files)
-        for name in package.SOURCE:
-            build.source(name)
+
+    def test_tracked_sources(self):
+        # The checkout is text-only. Catch damaged fixtures and syntax errors
+        # even in drivers outside the current platform's workflow.
+        for name in sorted(self.tracked):
+            with self.subTest(path=name):
+                text = build.source(name).read_text(encoding="utf-8")
+                self.assertNotIn("\0", text)
+                if name.endswith(".json"):
+                    json.loads(text)
+                if name.endswith(".py"):
+                    ast.parse(text, filename=name)
 
     def test_command_reference(self):
         def read(name):
@@ -124,5 +136,22 @@ class Distribution(unittest.TestCase):
                 self.assertEqual(original, binary.read_bytes())
 
 
+def checklist():
+    result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromTestCase(Distribution))
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    print(f"# Scoper source and distribution checks ({len(Distribution.tracked)} files)\n")
+    for name in sorted(Distribution.tracked):
+        area = "checkout only"
+        if name in build.BUNDLE:
+            area = "executable and archive"
+        elif name in package.SOURCE:
+            area = "archive"
+        print(f"- [x] `{name}` ({area})")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--checklist"]:
+        checklist()
+    else:
+        unittest.main()

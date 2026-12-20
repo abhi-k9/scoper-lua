@@ -48,8 +48,10 @@ outputs, credentials and generated archives outside the checkout.
 - [ ] Build the CLI. Run the workflow, publication, Fresh and live clangd
   checks above and below. Exercise both worker paths and compare picker
   output on identical fixtures. Keep the host lock unchanged for local checks.
-- [ ] Run `python validation/distribution.py` to check the tracked release
-  inventory, links and help tags. Then run
+- [ ] Run `python validation/distribution.py --checklist` to print a checked
+  inventory of every tracked file and where it ships. This verifies regular
+  text files, Python syntax, JSON, guide links, help tags and package inputs.
+  It leaves code review and runtime testing to the steps above. Then run
   `python scripts/package.py --luvi ./luvi --output ./dist`. It verifies
   the pinned Luvi runtime before execution, unpacks the archive, tests it
   with an empty PATH and compares an offline rebuild byte for byte before
