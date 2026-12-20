@@ -1,11 +1,11 @@
-# ADR 001 · Shared Lua core and standalone CLI
+# Shared Lua core and standalone CLI
 
-**Accepted and implemented in Scoper 0.2.** Neovim loads the core directly.
+Neovim loads the core directly.
 The standalone `scoper` executable packages the same modules with Luvi.
 Both can prepare compilation databases. Neovim owns the clangd client and
 decides when to start, refresh or stop it.
 
-[Neovim setup](neovim.md#install-lazynvim) · [CLI protocol](interface.md) · [Build and test](../README.md#build-and-test) · [Original design proposal](https://github.com/abhi-k9/scoper-lua/blob/3a67c6817cb42d49ca9033725c427142e564fb62/docs/architecture.md)
+[Neovim setup](neovim.md#install-lazynvim) · [CLI protocol](interface.md) · [Build and test](../README.md#build-and-test)
 
 ## Why this boundary
 
@@ -20,28 +20,24 @@ A warm database request can usually return from metadata checks alone.
 See the [measurements](validation.md#cold-preparation-and-bulk-search) for
 separate cold, warm and bulk search timings.
 
-The original design considered Rust, native bindings and a persistent service.
-A separate implementation would need to reproduce path, glob and state
-semantics. Bindings require a native interface per host, while a service adds
-session and process management. Sharing Lua keeps synchronous editor callbacks
-and lets other editors use a versioned subprocess protocol. The trade-off is
-a runtime bundled for each supported platform.
-
 ## Core and host contracts
 
 | Task | Where to start |
 |---|---|
 | Load the plugin | [`plugin/scoper.lua`](../plugin/scoper.lua) registers commands. [`init.lua`](../lua/scoper/init.lua) implements the public API, applies configuration and initializes the project. |
-| Run a CLI command | [`cli/main.lua`](../cli/main.lua) loads packaged modules. [`command.lua`](../cli/command.lua) handles command dispatch and protocol output. [`project.lua`](../cli/project.lua) opens a session for the requested root. |
+| Run a CLI command | [`cli/main.lua`](../cli/main.lua) loads packaged modules. [`command.lua`](../cli/command.lua) dispatches commands. [`protocol.lua`](../cli/protocol.lua) handles byte paths, diagnostics and wire encoding for commands, project sessions and searches. [`project.lua`](../cli/project.lua) opens a session for the requested root. |
 | Access host services | The editor supplies [`host.lua`](../lua/scoper/host.lua) and [`platform.lua`](../lua/scoper/platform.lua). The executable substitutes [`cli/host.lua`](../cli/host.lua) and [`cli/platform.lua`](../cli/platform.lua) under the same module names. |
 | Change membership rules | [`scope.lua`](../lua/scoper/scope.lua) compiles a predicate for one definition and root. [`path.lua`](../lua/scoper/path.lua) resolves paths and handles platform comparisons. |
 | Change search behavior | Editor [pickers](../lua/scoper/pickers.lua) and [CLI search](../cli/search.lua) apply the captured predicate to candidate paths. The CLI reads NUL-delimited paths and JSON grep events from ripgrep. It scans each chunk once and joins split records when their delimiter arrives. |
 
-When adding a shared file, register it in `SHARED` in [`scripts/build.py`](../scripts/build.py)
-and rebuild the binary. Neovim sees source edits immediately in a fresh
-process. An existing executable still contains the previous sources.
+The executable contains only the `CLI`, `SHARED` and license inputs declared
+in [the build script](../scripts/build.py). Register editor-only modules
+and guides in [the package script](../scripts/package.py). The distribution
+test compares both manifests to Git. An offline rebuild uses the same list
+without needing a Git checkout. Start a fresh editor for plugin changes
+and rebuild the executable after changing code it contains.
 
-### A scope change
+### A scope change### A scope change
 
 [`state.lua`](../lua/scoper/state.lua) creates the editor’s instance of
 [`session.lua`](../lua/scoper/session.lua). A CLI invocation opens a separate
@@ -96,6 +92,9 @@ An activated store validates the same bytes it hashes for conflict detection,
 including on editor refresh. Writers lock the original store before the
 target and recheck both markers before publishing. A second active marker
 at the target blocks access through the original store.
+A writer creates its owner record in a staging directory and checks creation
+and close before publication. Lock cleanup refuses directory links
+so stale-owner recovery cannot follow one to an unrelated marker.
 Rebuildable caches have separate locations in the editor and CLI.
 
 ## Database publication
@@ -159,10 +158,14 @@ index is used. A missing or damaged index is a cache miss. A complete warm
 output hit still bypasses the index entirely.
 
 See [current checks](validation.md#current-checks) for the worker, storage
-and search regression tests. The [reference behavior](reference-behavior.md)
-describes the pinned predecessor used for comparison.
+and search regression tests.
 
 ## Lookup, cancellation and recovery
+
+Validation and matching reuse up to 1,024 compiled globs in each Lua
+process. Insertion evicts the oldest cache entry. A captured predicate
+keeps its own matcher valid through eviction. Invalid validation attempts
+stay out of the cache so subsequent use can still warn.
 
 Large literal include sets have separate project-relative and external
 indexes. A local match checks its component prefixes. Outside the project,

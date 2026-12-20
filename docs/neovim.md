@@ -746,7 +746,7 @@ nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua
 nvim --headless --noplugin -u NONE -l tests/run.lua
 ```
 
-The first command runs one spec. The second runs the whole suite. A failed
+The first two commands each run one spec. The third runs the whole suite. A failed
 test or invalid path gives a nonzero exit status.
 
 For static checks, put `luacheck` and `stylua` on PATH. With LuaRocks and
@@ -766,39 +766,9 @@ Use the [build instructions](../README.md#build-and-test) to exercise the
 CLI worker and the [validation guide](validation.md#current-checks) to
 choose a regression test.
 
-### What's covered
-
-- `path_spec`: normalization (trailing slashes, drive casing, device
-  prefixes, `.`/`..`), `is_absolute`, `absolute` (root- and
-  drive-relative paths), `is_under` (including the `/foo` vs `/foobar`
-  segment boundary), `relative`, `match_glob` and its cache, exclude
-  matching (never above the search root) and glob validation.
-- `state_spec`: includes and excludes (missing directories, invalid
-  globs, `$VARS`), scopes and the fallback when the active one goes,
-  `default_excludes`, `is_in_scope`, save/load including corrupt files
-  and failed saves, two instances on one state file, and the project
-  root under `:lcd` and `:cd`.
-- `lsp_spec`: the compile_commands filter and its cache, legacy behavior,
-  remembered extra args, the per-project cmd, and the
-  restart (only this project's clients, the exit poll, the guard,
-  queued reloads, automatic skips) against fake clients.
-- `pickers_spec`: the scope context (scoping off means the whole cwd),
-  the options passed to stub fzf-lua and telescope modules, shell quoting,
-  refusal of restricted replacement, captured Telescope entry filtering,
-  the rewriting of
-  absolute excludes and of those of includes outside the cwd, and the
-  plain-vim grep filter.
-- `state_contract_spec` covers isolated snapshots, revisioned events, schema
-  migration/refusal, unsaved recovery across projects and deterministic setup.
-  `scope_query_spec` covers shared file/glob queries and exact predicates.
-- `commands_spec` sources `plugin/scoper.lua` (the runner starts with
-  `--noplugin`) and runs the commands and their completion;
-  `init_spec` covers `setup()` and which directory changes it follows.
-
-`state_concurrency_spec` starts two editors at a save barrier and tests
-dead-owner recovery. The LSP specs use simulated clients and run real
-database workers. The [recorded integration checks](validation.md#standalone-release-candidate)
-also cover a live clangd session and external picker integrations.
+For end-to-end checks, see the [live clangd fixture](validation.md#live-clangd-check)
+and [Telescope, fzf-lua and native picker replay](../validation/pickers.md).
+The [worker tests](validation.md#worker-synchronization) use separate editor processes.
 
 ## Standalone companion and shared state
 
@@ -815,6 +785,8 @@ capability in `scoper version --json`. This ensures that both command forms
 are validated before reusing records. A new CLI still accepts v1 jobs.
 Neovim probes again after an executable update. If the binary is missing,
 incompatible or replaced during the probe, Neovim uses its headless worker.
+A timed-out or signalled probe also falls back, even if it printed a valid
+reply. The next request can probe again.
 Picker row matching always runs inside the editor.
 
 Run [`scoper doctor --json`](interface.md#diagnose-state-problems) to inspect the state paths and any migration markers.

@@ -22,7 +22,7 @@ EDITOR = (
 )
 GUIDES = (
     "architecture", "cdb-performance", "interface", "neovim",
-    "reference-behavior", "rollout", "scale", "validation",
+    "scale", "validation",
 )
 SOURCE = (
     *BUNDLE, "README.md", "doc/scoper.txt", "plugin/scoper.lua",

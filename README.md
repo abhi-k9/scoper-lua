@@ -22,6 +22,11 @@ sha256sum --ignore-missing --check SHA256SUMS
 
 On macOS, use `shasum -a 256 <archive>`. In PowerShell, use `Get-FileHash <archive> -Algorithm SHA256`. To uninstall, remove the unpacked directory and its PATH entry. To roll back, point PATH and the editor at the previous installation. Project state persists separately. Follow the [state migration procedure](docs/interface.md#state-migration) if a storage cutover also needs to be reversed.
 
+This guide describes the checkout. The v0.2.1 archives predate the help file,
+`:ScoperExplain`, `scope explain`, `doctor` and the v2 worker. Check
+`scoper version --json` for capabilities. To use the full set together,
+[build from this checkout](#build-and-test) and load its plugin.
+
 ## Try a scope
 
 Run these commands from the root of a project containing a `src` directory. Creating a scope also selects it. The example saves the selection for this project.
@@ -31,13 +36,13 @@ scoper scope create render
 scoper include add src
 scoper exclude add '**/generated/**'
 scoper scope enable
-scoper scope explain src/generated/viewport.cpp
 scoper files
 scoper grep -F -e viewport
 scoper status --json
 ```
 
-The explanation should name `src` and `**/generated/**`. The path need not exist. In Neovim, run `:ScoperExplain` on the current buffer. If an older binary lacks `scope.explain` in `scoper version --json`, [build the CLI from this checkout](#build-and-test).
+With a current build, run `scoper scope explain src/generated/viewport.cpp`.
+The explanation should name `src` and `**/generated/**`. The path need not exist.
 
 Expect files under `src` with generated directories excluded. A grep with no matches exits with code 1. Run `scoper scope disable` to turn filtering off while keeping the saved scope.
 
@@ -53,6 +58,17 @@ Open Neovim at the same project root. Run `:ScoperShow` to confirm the active sc
 If the two hosts disagree, run [`scoper doctor --json`](docs/interface.md#diagnose-state-problems) from the same root. It checks the original and migrated stores without changing them.
 
 Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` directory shown by `fresh --cmd config paths`. With Scoper on the workspace PATH, restart Fresh and run **Scoper: Find File**. Choose a saved scope, filter its files by typing, and select a result to open it. The picker leaves the active scope and clangd configuration intact.
+
+## Quick reference
+
+| Task | Neovim | CLI |
+|---|---|---|
+| Inspect the active scope | `:ScoperShow` | `scoper status` |
+| Switch to a saved scope | `:ScoperUse render` | `scoper scope select render` |
+| Explain a file decision | `:ScoperExplain src/main.cpp` | `scoper scope explain src/main.cpp` |
+| Find files | `:ScoperFind` | `scoper files` |
+| Search file contents | `:ScoperGrep viewport` | `scoper grep -e viewport` |
+| Select a build | `:ScoperDatabase build/debug` | `scoper database select build/debug` |
 
 ## Build and test
 
@@ -72,6 +88,11 @@ python scripts/build.py --luvi ./luvi --output ./scoper
 ./scoper version --json
 python validation/workflows.py ./scoper
 ```
+
+For a full local pass, run `make check` with Luacheck and StyLua installed,
+then `make test`. Run `python validation/distribution.py` to check release
+inputs and documentation. See the [review checklist](docs/validation.md#review-checklist)
+for the cross-host and packaging checks.
 
 The version command returns `"ok": true`. The workflow test runs the CLI and Neovim against a temporary project and checks search results, database output and shared state. Rebuild the executable after editing Lua so this test exercises your changes in both hosts. On Windows, use `./luvi.exe` and `./scoper.exe` throughout. For an offline rebuild from an unpacked release, use its bundled `runtime/luvi` or `runtime/luvi.exe` as the build input.
 
@@ -105,5 +126,4 @@ Neovim loads the shared modules from `lua/scoper/`. The standalone CLI runs thos
 
 - [CLI commands, machine protocol and state migration](docs/interface.md)
 - [Architecture and compatibility decisions](docs/architecture.md)
-- [Validation results and measurement methods](docs/validation.md)
-- [Rollout and editor integrations](docs/rollout.md)
+- [Validation and measurement methods](docs/validation.md)

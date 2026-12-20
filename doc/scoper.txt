@@ -1,4 +1,4 @@
-*scoper.txt*              Project scopes and clangd builds for Neovim 0.12+
+*scoper.txt*       Project scopes and clangd builds for Neovim 0.12 and 0.13
 
 Getting started                                             *scoper* *Scoper*
 >
@@ -53,7 +53,8 @@ Scope management                                             *scoper-scopes*
 :ScoperReplace                                              *:ScoperReplace*
 :ScoperTogglePicker                                    *:ScoperTogglePicker*
     Search within the scope or switch picker. Telescope and fzf-lua retain
-    their own key help. Missing includes may refer to future generated files.
+    their own key help. Without either plugin, use the native fallback.
+    Replace requires grug-far and refuses a restricted scope.
 
 Build selection                                               *scoper-build*
 
@@ -75,6 +76,10 @@ Build selection                                               *scoper-build*
       lsp = { mode = 'filtered', startup = 'prepare' },
     })
 <
+    Background jobs use a compatible Scoper CLI when available. A failed
+    probe falls back to headless Neovim. Set executable = false as above
+    to always use Neovim.
+
     A bare clangd follows the server or editor PATH at each managed launch.
     Windows checks loaded Mason's receipt at its bin entry and starts the
     native program directly. After an upgrade, use :ScoperLspReload. Check

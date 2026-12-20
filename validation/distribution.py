@@ -1,5 +1,6 @@
 """Check release inputs without a network connection or a working Luvi."""
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,14 +15,51 @@ import package
 
 
 class Distribution(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raw = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT)
+        cls.tracked = set(raw.decode().rstrip("\0").split("\0"))
+
     def test_inventory(self):
-        files = subprocess.check_output([
-            "git", "ls-files", "-z", "--", "adapters/fresh", "cli", "doc", "docs",
-            "licenses", "lua", "plugin", "scripts/build.py", "README.md", "LICENSE",
-        ], cwd=ROOT).decode().strip("\0").split("\0")
+        areas = ("adapters/fresh/", "cli/", "doc/", "docs/", "licenses/", "lua/", "plugin/")
+        files = {"LICENSE", "README.md", "scripts/build.py"}
+        files.update(name for name in self.tracked if name.startswith(areas))
         self.assertCountEqual(package.SOURCE, files)
         for name in package.SOURCE:
             build.source(name)
+
+    def test_command_reference(self):
+        def read(name):
+            return (ROOT / name).read_text(encoding="utf-8")
+
+        commands = re.findall(r'^cmd\("(Scoper\w+)"', read("plugin/scoper.lua"), re.M)
+        self.assertTrue(commands)
+        self.assertCountEqual(commands, re.findall(r"\*:(Scoper\w+)\*", read("doc/scoper.txt")))
+        self.assertSetEqual(set(commands), set(re.findall(r":(Scoper\w+)", read("docs/neovim.md"))))
+
+    def test_guide_links(self):
+        # Scoper uses inline links and plain Markdown headings. Check tracked
+        # paths with exact casing even on case-insensitive build hosts.
+        guides = {}
+        for name in self.tracked:
+            if name.endswith(".md"):
+                guide = (ROOT / name).read_text(encoding="utf-8")
+                guides[name] = re.sub(r"^(```|~~~).*?^\1.*?$", "", guide, flags=re.M | re.S)
+        for name, guide in guides.items():
+            for link in re.findall(r"\]\(([^)]+)\)", guide):
+                if "://" in link:
+                    continue
+                path, _, anchor = link.partition("#")
+                target = (ROOT / name).parent / path if path else ROOT / name
+                relative = target.resolve().relative_to(ROOT).as_posix()
+                with self.subTest(guide=name, link=link):
+                    self.assertIn(relative, self.tracked)
+                    if anchor:
+                        headings = re.findall(r"^#+ (.+)$", guides[relative], re.M)
+                        self.assertIn(anchor, {
+                            re.sub(r"[^\w -]", "", title.lower()).replace(" ", "-")
+                            for title in headings
+                        })
 
     def test_offline_build_ignores_unlisted_files_and_refuses_links(self):
         with tempfile.TemporaryDirectory() as folder:
