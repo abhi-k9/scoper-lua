@@ -7,11 +7,17 @@ for i, request in ipairs(requests) do
   local query = scope.query(input.snapshot.definition, request.project_root, input.snapshot.enabled)
   if request.op == "scope.match" then
     local matches = {}
-    for j, candidate in ipairs(input.paths) do matches[j] = query.matches(candidate) end
+    for j, candidate in ipairs(input.paths) do
+      matches[j] = query.matches(candidate)
+    end
     answers[i] = { matches = matches }
   else
-    answers[i] = { roots = query.roots or vim.NIL, restricted = query.restricted,
-      excludes = query.excludes, missing = query.missing }
+    answers[i] = {
+      roots = query.roots or vim.NIL,
+      restricted = query.restricted,
+      excludes = query.excludes,
+      missing = query.missing,
+    }
   end
 end
 io.write(vim.json.encode(answers))

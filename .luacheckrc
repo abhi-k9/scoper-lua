@@ -40,6 +40,9 @@ files["tests/"] = {
   },
 }
 
+-- Validation fixtures instrument filesystem, picker and LSP calls.
+files["validation/"] = { ignore = { "122/vim" } }
+
 -- Luvi supplies the packaged application's command-line arguments.
 files["cli/main.lua"] = { read_globals = { "args" } }
 

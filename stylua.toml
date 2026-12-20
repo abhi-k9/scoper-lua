@@ -1,4 +1,4 @@
-# Enforced: `make check` (and CI) run `stylua --check` over the tree.
+# `make check` validates first-party Lua, including validation drivers.
 # Hand-aligned blocks are wrapped in `-- stylua: ignore start` /
 # `-- stylua: ignore end`; put new columnar tables inside such a pair.
 # collapse_simple_statement = "ConditionalOnly" keeps one-line guards like

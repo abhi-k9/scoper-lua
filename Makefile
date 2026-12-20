@@ -1,19 +1,7 @@
-# Makefile for scoper-lua — test, lint, format.
-#
-# Targets:
-#   make test    — run plenary specs headlessly (clones plenary if absent)
-#   make lint    — luacheck lua/, plugin/, cli/ and tests/
-#   make check   — lint + fmt-check
-#   make fmt-check — check formatting with stylua
-#   make format  — stylua reformat in-place
-#   make all     — lint + test
-#
-# The README's "Build and test" section gives the direct Neovim command
-# for contributors running the suite without GNU make.
-
 NVIM      ?= nvim
 LUACHECK  ?= luacheck
 STYLUA    ?= stylua
+LUA_DIRS  := lua/ plugin/ cli/ tests/ validation/
 
 .PHONY: test lint format fmt-check check all clean
 
@@ -23,13 +11,13 @@ test:
 	$(NVIM) --headless --noplugin -u NONE -l tests/run.lua
 
 lint:
-	$(LUACHECK) lua/ plugin/ cli/ tests/
+	$(LUACHECK) $(LUA_DIRS)
 
 format:
-	$(STYLUA) lua/ plugin/ cli/ tests/
+	$(STYLUA) $(LUA_DIRS)
 
 fmt-check:
-	$(STYLUA) --check lua/ plugin/ cli/ tests/
+	$(STYLUA) --check $(LUA_DIRS)
 
 check: lint fmt-check
 

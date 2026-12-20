@@ -758,7 +758,7 @@ Cargo available, install them with `luarocks install luacheck` and
 | Make target | Effect |
 |---|---|
 | `make test` | Run the full editor suite. |
-| `make lint` | Run Luacheck on `lua/`, `plugin/`, `cli/` and `tests/`. |
+| `make lint` | Run Luacheck on the plugin, CLI, tests and validation drivers. |
 | `make fmt-check` | Check formatting with StyLua. |
 | `make check` | Run both static checks. |
 | `make format` | Reformat the Lua files in place. |

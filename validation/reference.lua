@@ -34,7 +34,9 @@ assert(not captured("src/hot/generated/unit.cpp"))
 assert(scoper.use("default").persisted)
 assert(captured(sample) and not captured("src/cold/unit.cpp"))
 assert(scoper.matcher()("src/cold/unit.cpp"))
-timed("scope_select_ms", function() assert(scoper.use("render").persisted) end)
+timed("scope_select_ms", function()
+  assert(scoper.use("render").persisted)
+end)
 local query = timed("query_capture_ms", state.query)
 assert(query.restricted and #query.roots == 1)
 assert(path.key(query.roots[1]) == path.key(root .. "/src/hot"))
@@ -65,7 +67,12 @@ local worker_dir = timed("worker_prepare_ms", function()
   pipeline._filter_async(function(result, info)
     completed, output, detail = true, result, info
   end, { no_sync = true })
-  assert(vim.wait(60000, function() return completed end, 1), "worker timed out")
+  assert(
+    vim.wait(60000, function()
+      return completed
+    end, 1),
+    "worker timed out"
+  )
   return assert(output, detail)
 end)
 assert(scoper.use("render").persisted)
@@ -75,9 +82,13 @@ assert(vim.tbl_contains(scoper.clangd_cmd(), "--compile-commands-dir=" .. vim.fs
 assert(scoper.snapshot().scope == "render")
 assert(scoper.reload().persisted and not scoper.snapshot().enabled)
 local rss = vim.uv.getrusage().maxrss
-io.write(vim.json.encode({
-  output = dir .. "/compile_commands.json", worker_output = worker_dir .. "/compile_commands.json",
-  warm_output = warm_dir .. "/compile_commands.json",
-  metrics = metrics,
-  linux_peak_kib = vim.uv.os_uname().sysname == "Linux" and rss or nil,
-}), "\n")
+io.write(
+  vim.json.encode({
+    output = dir .. "/compile_commands.json",
+    worker_output = worker_dir .. "/compile_commands.json",
+    warm_output = warm_dir .. "/compile_commands.json",
+    metrics = metrics,
+    linux_peak_kib = vim.uv.os_uname().sysname == "Linux" and rss or nil,
+  }),
+  "\n"
+)

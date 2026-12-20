@@ -24,17 +24,15 @@ local spec = {
   },
   exclude = { "**/gen/**", "**/vendor/**", "cache/private/**", "**/gen/**" },
 }
+local rows, names, expected
+local callback, opts, first, selected, qf
+
 -- Isolate drive and separator semantics from the host filesystem. A POSIX
 -- backslash is a valid filename character, so never rewrite the picker inputs.
 if windows then
   Path.is_windows = true
   root, outside = "C:/Work Area/project", "D:/external"
   spec.include[7], spec.include[8] = outside, outside .. "/part"
-end
-local rows, names, expected
-local callback, opts, first, selected, qf
-if windows then
-  -- Compile after starting the clock.
 elseif backend == "telescope" then
   vim.opt.rtp:prepend(assert(vim.env.PLENARY))
   vim.opt.rtp:prepend(assert(vim.env.TELESCOPE))
@@ -217,7 +215,7 @@ end
 assert(kept == want and first, kept)
 -- Restore the input reference and drop native outputs. Entries belong to
 -- the consumer. Only the live picker closure and library caches matter here.
-qf, selected = nil, nil
+qf, selected = nil, nil -- luacheck: ignore 311
 for i = 1, n do
   rows[i] = input[i]
 end
@@ -227,7 +225,7 @@ local after = heap()
 -- is gone LuaJIT can shrink its string table over several GC cycles. All
 -- collections here happen outside the timed path, never in the plugin.
 local weak = setmetatable({ input, rows, names, expected }, { __mode = "v" })
-input, rows, names, expected = nil, nil, nil, nil
+input, rows, names, expected = nil, nil, nil, nil -- luacheck: ignore 311
 for _ = 1, 6 do
   collectgarbage()
 end
