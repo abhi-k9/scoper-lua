@@ -116,7 +116,7 @@ function prepare(opts, selection)
   if mode ~= "disabled" and mode ~= "native" then selection = selection or M.resolve() end
   return Preparation.plan(
     State,
-    vim.fn.stdpath("cache") .. "/scoper",
+    require("scoper.host").editor_dir("cache"),
     mode,
     selection,
     M.context_key,

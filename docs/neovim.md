@@ -644,6 +644,12 @@ responsibility.
 | Rebuildable row indexes | `stdpath("cache")/scoper/<hash>/.rows-<source-hash>` |
 | Prepared databases | `stdpath("cache")/scoper/<hash>/<scope>/<scope-hash>/objects/<digest>/compile_commands.json` |
 
+Use absolute paths for XDG base directories. Scoper ignores empty and
+relative XDG values so that a change of directory cannot redirect personal
+configuration, saved state or the cache. If you previously used a relative
+data directory, set `XDG_DATA_HOME` to its absolute path before opening
+the project. No files are moved.
+
 An explicit `SCOPER_STATE_DIR` or a [state migration](interface.md#state-migration)
 can change the state location. Scope names that cannot serve as portable
 directory names use a hashed component in the cache.

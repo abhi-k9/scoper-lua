@@ -7,9 +7,53 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def exercise_xdg(executable, nvim):
+    # Invalid XDG directories must never turn files in the project into
+    # personal overrides, even when both hosts start from that directory.
+    with tempfile.TemporaryDirectory() as folder:
+        home = Path(folder).resolve()
+        project = home / "project"
+        decoy = project / "relative/scoper/config.json"
+        decoy.parent.mkdir(parents=True)
+        decoy.write_text("invalid personal config", encoding="utf-8")
+        env = dict(os.environ, HOME=str(home), NVIM_APPNAME="scoper-test")
+        env.pop("SCOPER_STATE_DIR", None)
+
+        def cli(*args):
+            raw = subprocess.check_output([executable, *args, "--json"], cwd=project, env=env, timeout=30)
+            return json.loads(raw)["result"]
+
+        script = home / "check.lua"
+        script.write_text("""
+vim.opt.rtp:prepend(vim.env.SCOPER_CHECKOUT)
+local host = require("scoper.host")
+assert(host.state_dir() == vim.env.HOME .. "/.local/share/scoper-test/scoper")
+assert(host.editor_dir("cache") == vim.env.HOME .. "/.cache/scoper-test/scoper")
+assert(host.portable_dir("state") == vim.env.HOME .. "/.local/state/scoper")
+local scoper = require("scoper")
+scoper.setup({ executable = false })
+assert(scoper.snapshot().scope == "shared")
+""", encoding="utf-8")
+        for value in ("relative", ""):
+            for kind in ("DATA", "CONFIG", "CACHE", "STATE"):
+                env[f"XDG_{kind}_HOME"] = value
+            assert cli("config", "show")["user"] == str(home / ".config/scoper/config.json")
+            info = cli("status")
+            assert Path(info["state_path"]).parent == home / ".local/share/scoper-test/scoper"
+            assert info["cache"] == str(home / ".cache/scoper")
+            if value:
+                cli("scope", "create", "shared")
+            assert cli("status")["scope"] == "shared"
+            subprocess.run([nvim, "--headless", "--noplugin", "-u", "NONE", "-i", "NONE", "-l", script],
+                           env=dict(env, SCOPER_CHECKOUT=str(ROOT)), cwd=project, check=True, timeout=30)
+        assert decoy.read_text(encoding="utf-8") == "invalid personal config"
+        assert list(project.rglob("*.json")) == [decoy]
 
 
 def exercise(executable, nvim):
@@ -342,4 +386,6 @@ if __name__ == "__main__":
     parser.add_argument("executable", type=Path)
     parser.add_argument("--nvim", default="nvim")
     args = parser.parse_args()
+    if sys.platform.startswith("linux"):
+        exercise_xdg(args.executable.resolve(), args.nvim)
     exercise(args.executable.resolve(), args.nvim)

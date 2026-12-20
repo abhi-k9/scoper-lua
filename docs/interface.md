@@ -175,4 +175,8 @@ Keep migrations to one hop. A target that already points to another store is rej
 
 Unknown state fields can contain numeric IDs larger than Lua’s exact integer range. Neovim and the CLI preserve their JSON number spelling on subsequent saves and migration. An ID already rounded by an older release requires its original value to restore it.
 
+Use absolute XDG directories. With an empty or relative XDG base, Scoper
+uses the platform default. To keep an existing store selected after changing
+this setting, follow the [data location guide](neovim.md#data-location).
+
 When `--to` is omitted, the portable state directory uses XDG state on Linux, Application Support/Scoper/state on macOS, or LocalAppData/Scoper/state on Windows. Cache objects can be rebuilt. The user config file uses XDG config on Linux, Application Support/Scoper on macOS and AppData/Scoper on Windows. Put portable defaults in the v1 `settings` object in `config.json`. Use its optional `overrides` object for personal settings that take precedence over project settings. Project settings in `.scoper.json` apply at the exact project root. Neovim also honors trusted local setup and personal overrides.

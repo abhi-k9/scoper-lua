@@ -35,10 +35,16 @@ local M = {
   sha256 = vim.fn.sha256,
 }
 M.portable_dir = require("scoper.locations")
+function M.editor_dir(kind)
+  local path = vim.fn.stdpath(kind)
+  if vim.fn.isabsolutepath(path) == 1 then return path .. "/scoper" end
+  -- An empty or relative XDG variable can make even stdpath() relative.
+  return M.portable_dir(kind, vim.env.NVIM_APPNAME or "nvim")
+end
 function M.state_dir()
   local override = vim.env.SCOPER_STATE_DIR
   if override and override ~= "" then return override end
-  return vim.fn.stdpath("data") .. "/scoper"
+  return M.editor_dir("data")
 end
 function M.read_bytes(path)
   local lines = vim.fn.readfile(path, "b")
