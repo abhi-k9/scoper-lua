@@ -1,0 +1,10 @@
+# Local build and verification outputs
+/luvi
+/luvi.exe
+/scoper
+/scoper.exe
+/dist/
+/performance.json
+/doc/tags
+__pycache__/
+*.py[cod]

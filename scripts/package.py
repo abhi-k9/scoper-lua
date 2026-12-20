@@ -13,10 +13,30 @@ import tarfile
 import tempfile
 import zipfile
 
-from build import ROOT, build
+from build import BUNDLE, build, source
 from ripgrep import install as install_ripgrep
 
-SOURCE = ("README.md", "LICENSE", "doc", "docs", "licenses", "lua", "plugin", "cli", "adapters/fresh", "scripts/build.py")
+EDITOR = (
+    "cdb_worker", "companion", "host", "init", "lsp", "mason", "panel",
+    "pickers", "pipeline", "platform", "state", "ui",
+)
+GUIDES = (
+    "architecture", "cdb-performance", "interface", "neovim",
+    "reference-behavior", "rollout", "scale", "validation",
+)
+SOURCE = (
+    *BUNDLE, "README.md", "doc/scoper.txt", "plugin/scoper.lua",
+    "adapters/fresh/scoper.ts", "scripts/build.py",
+    *(f"lua/scoper/{module}.lua" for module in EDITOR),
+    *(f"docs/{name}.md" for name in GUIDES),
+)
+
+
+def copy_sources(tree):
+    for name in SOURCE:
+        dst = tree / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source(name), dst)
 
 
 def pack(tree, output, windows):
@@ -44,17 +64,13 @@ def main(runtime, out):
     windows = os.name == "nt"
     suffix = ".exe" if windows else ""
     out.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory() as temp:
+    # The archive becomes visible only after the installed bits pass the
+    # smoke test. Stage on the destination volume so replacement is atomic.
+    with tempfile.TemporaryDirectory(dir=out) as temp:
         base = Path(temp)
         tree = base / "package"
         tree.mkdir()
-        for name in SOURCE:
-            src, dst = ROOT / name, tree / name
-            if src.is_dir():
-                shutil.copytree(src, dst)
-            else:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dst)
+        copy_sources(tree)
         (tree / "runtime").mkdir()
         shutil.copyfile(runtime, tree / "runtime" / ("luvi" + suffix))
         binary = tree / "bin" / ("scoper" + suffix)
@@ -69,14 +85,16 @@ def main(runtime, out):
             "ripgrep": "15.2.0", "ripgrep_archive_sha256": digest,
             "licenses": "licenses/"
         }, indent=2) + "\n", encoding="utf-8")
-        output = out / ("scoper-" + version + "-" + target + (".zip" if windows else ".tar.gz"))
+        output = base / ("scoper-" + version + "-" + target + (".zip" if windows else ".tar.gz"))
         pack(tree, output, windows)
         install = base / "offline install"
         shutil.unpack_archive(str(output), str(install))
-        assert (install / "doc/scoper.txt").is_file()
+        if not (install / "doc/scoper.txt").is_file():
+            raise ValueError("offline archive is missing the help file")
         installed = install / "bin" / binary.name
         env = dict(os.environ, PATH="", SCOPER_STATE_DIR=str(base / "state"))
-        assert json.loads(subprocess.check_output([installed, "version", "--json"], env=env))["ok"]
+        if not json.loads(subprocess.check_output([installed, "version", "--json"], env=env))["ok"]:
+            raise ValueError("offline version check failed")
         root = base / "sample"
         root.mkdir()
         (root / "sample.cpp").touch()
@@ -85,13 +103,16 @@ def main(runtime, out):
         if probe.returncode:
             raise RuntimeError(f"offline files exited {probe.returncode}: {probe.stdout!r} {probe.stderr!r}")
         result = json.loads(probe.stdout)
-        assert result["result"]["count"] == 1, result
+        if result["result"]["count"] != 1:
+            raise ValueError(f"unexpected offline search result: {result}")
         rebuilt = base / binary.name
         subprocess.run([sys.executable, install / "scripts/build.py", "--luvi",
                         install / "runtime" / ("luvi" + suffix), "--output", rebuilt], env=env, check=True)
         if rebuilt.read_bytes() != installed.read_bytes():
             raise ValueError("offline rebuild differs from packaged executable")
-        print(output)
+        destination = out / output.name
+        os.replace(output, destination)
+        print(destination)
 
 
 if __name__ == "__main__":

@@ -1,44 +1,68 @@
-"""Build a self-contained Scoper executable with an explicitly supplied Luvi runtime."""
+"""Build a Scoper executable from a checkout or an unpacked offline release."""
 import argparse
-from pathlib import Path
 import os
+from pathlib import Path
 import shutil
-import zipfile
 import tempfile
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SHARED = ("scope", "path", "windows", "session", "store", "util", "cdb", "database", "preparation", "project_config", "migration", "locations", "records", "row_index", "lock", "vendor/decoder", "json_codec", "json_tokens", "state_json")
+
+# An offline rebuild has no Git index. Keep the exact inputs here so local
+# plugins, editor backups and credentials never travel in the appended ZIP.
+SHARED = (
+    "cdb", "database", "json_codec", "json_tokens", "locations", "lock",
+    "migration", "path", "preparation", "project_config", "records", "row_index",
+    "scope", "session", "state_json", "store", "util", "vendor/decoder", "windows",
+)
+CLI = (
+    "arguments", "command", "completion", "host", "json", "main", "normalize",
+    "platform", "project", "rg_json", "search", "vendor/encoder", "vendor/glob",
+)
+RUNTIME_NOTICES = (
+    "libuv", "lpeg", "lua-compat-5.3", "lua-openssl", "lua-zlib", "luajit",
+    "luv", "luvi", "miniz", "openssl", "pcre2", "rex", "zlib",
+)
+BUNDLE = (
+    "LICENSE", "licenses/Lunajson.txt", "licenses/Neovim.txt",
+    *(f"licenses/runtime/{name}.txt" for name in RUNTIME_NOTICES),
+    *(f"lua/scoper/{module}.lua" for module in SHARED),
+    *(f"cli/{module}.lua" for module in CLI),
+)
+
+
+def source(name):
+    path = ROOT / name
+    # Check intermediate directories too. A linked directory could import
+    # files outside the checkout even when the leaf is a regular file.
+    if path.resolve(strict=True) != path or not path.is_file():
+        raise ValueError(f"expected a regular source file without links: {name}")
+    return path
+
+
+def bundle_path(name):
+    if name == "cli/main.lua":
+        return "main.lua"
+    return name.removeprefix("lua/")
 
 
 def build(runtime, output):
     runtime = Path(runtime).resolve(strict=True)
-    output = Path(output).resolve()
-    if runtime == output:
-        raise ValueError("output must differ from the Luvi runtime")
+    output = Path(output)
+    if output.is_symlink() or output.resolve() == runtime:
+        raise ValueError("output must be a regular path distinct from the Luvi runtime")
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
-        stage = Path(tmp) / "bundle"
-        shutil.copytree(ROOT / "cli", stage / "cli")
-        (stage / "cli" / "main.lua").rename(stage / "main.lua")
-        shutil.copytree(ROOT / "licenses", stage / "licenses", ignore=shutil.ignore_patterns("ripgrep"))
-        shutil.copyfile(ROOT / "LICENSE", stage / "LICENSE")
-        (stage / "scoper").mkdir()
-        for module in SHARED:
-            filename = module + ".lua"
-            dest = stage / "scoper" / filename
-            dest.parent.mkdir(exist_ok=True)
-            shutil.copyfile(ROOT / "lua" / "scoper" / filename, dest)
         executable = Path(tmp) / output.name
-        # Luvi loads the ZIP appended to its executable. Fixed headers, sorted
-        # paths and stored entries make builds independent of checkout times,
-        # platform umasks and the host compression library version.
+        # Luvi reads a ZIP appended to its executable. Stable entry order,
+        # timestamps and permissions make offline rebuilds byte-identical.
         shutil.copyfile(runtime, executable)
         with zipfile.ZipFile(executable, "a") as bundle:
-            for source in sorted(path for path in stage.rglob("*") if path.is_file()):
-                entry = zipfile.ZipInfo(source.relative_to(stage).as_posix())
+            for name in sorted(BUNDLE, key=bundle_path):
+                entry = zipfile.ZipInfo(bundle_path(name))
                 entry.create_system = 3
                 entry.external_attr = 0o100644 << 16
-                bundle.writestr(entry, source.read_bytes())
+                bundle.writestr(entry, source(name).read_bytes())
         executable.chmod(0o755)
         os.replace(executable, output)
 
