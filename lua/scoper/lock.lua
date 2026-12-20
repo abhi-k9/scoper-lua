@@ -1,5 +1,14 @@
 local Host = require("scoper.host")
 local M = {}
+
+-- Scanning a directory and unlinking a child both follow a directory link.
+-- Refuse a redirected lock on recovery, release and failed acquisition.
+local function remove_owner(path, name)
+  local dir = Host.uv.fs_lstat(path)
+  if not dir or dir.type ~= "directory" then return end
+  if Host.uv.fs_unlink(path .. "/" .. name) then Host.uv.fs_rmdir(path) end
+end
+
 -- Publish an already-populated directory to acquire the per-project lock.
 -- Unlike a leased file, a live writer's lock is never expired by elapsed time.
 -- Unique owner markers let a reclaimer/releaser remove only the owner it saw;
@@ -22,14 +31,22 @@ function M.acquire(path)
     Host.uv.fs_rmdir(staging)
     return nil, err
   end
-  Host.uv.fs_close(fd)
   local function discard()
-    Host.uv.fs_unlink(staging .. "/" .. owner)
-    Host.uv.fs_rmdir(staging)
+    remove_owner(staging, owner)
+  end
+  local closed, close_error = Host.uv.fs_close(fd)
+  if not closed then
+    discard()
+    return nil, close_error
   end
   for _ = 1, 3 do
     if Host.uv.fs_rename(staging, path) then return { path = path, owner = owner } end
-    local scan = Host.uv.fs_scandir(path)
+    local dir = Host.uv.fs_lstat(path)
+    if dir and dir.type ~= "directory" then
+      discard()
+      return nil, "expected a lock directory without links: " .. path
+    end
+    local scan = dir and Host.uv.fs_scandir(path)
     if scan then
       local name = Host.uv.fs_scandir_next(scan)
       local extra = Host.uv.fs_scandir_next(scan)
@@ -48,7 +65,7 @@ function M.acquire(path)
           called, alive, _, code = pcall(Host.uv.kill, pid, 0)
         end
         if called and not alive and code == "ESRCH" then
-          if Host.uv.fs_unlink(path .. "/" .. name) then Host.uv.fs_rmdir(path) end
+          remove_owner(path, name)
         else
           discard()
           return nil, "another editor owns the state lock; retry after it finishes: " .. path
@@ -57,7 +74,7 @@ function M.acquire(path)
         discard()
         return nil, "unrecognized state lock; inspect it before removing: " .. path
       end
-    elseif Host.uv.fs_lstat(path) then
+    elseif dir and Host.uv.fs_lstat(path) then
       discard()
       return nil, "state lock is not an accessible directory: " .. path
     end
@@ -67,7 +84,7 @@ function M.acquire(path)
 end
 
 function M.release(lock)
-  if Host.uv.fs_unlink(lock.path .. "/" .. lock.owner) then Host.uv.fs_rmdir(lock.path) end
+  remove_owner(lock.path, lock.owner)
 end
 
 return M

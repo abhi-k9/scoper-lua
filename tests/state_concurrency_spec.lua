@@ -170,6 +170,36 @@ describe("Scoper cooperating state writers", function()
     assert.same(a.saved and a.include or b.include, persisted().scopes.default.include)
   end)
 
+  it("does not reclaim or release a lock through a directory link", function()
+    local Lock = require("scoper.lock")
+    local target, alias = data .. "/actual", data .. "/alias"
+    assert(vim.uv.fs_mkdir(target, 448))
+    local name = "owner-" .. vim.fn.sha256(vim.uv.os_gethostname()):sub(1, 16) .. "-2147483647-1"
+    assert.equals(0, vim.fn.writefile({}, target .. "/" .. name))
+    local flags = Path.is_windows and { junction = true } or { dir = true }
+    assert(vim.uv.fs_symlink(target, alias, flags))
+    assert.is_nil(Lock.acquire(alias))
+    assert.is_truthy(stat(target .. "/" .. name))
+    Lock.release({ path = alias, owner = name })
+    assert.is_truthy(stat(target .. "/" .. name))
+    assert.same({ "actual", "alias" }, vim.fn.readdir(data))
+  end)
+
+  it("discards the staged lock when the owner marker cannot close", function()
+    local Lock = require("scoper.lock")
+    local close = vim.uv.fs_close
+    vim.uv.fs_close = function(fd)
+      assert(close(fd))
+      return nil, "marker close failed"
+    end
+    local ok, lock, err = pcall(Lock.acquire, data .. "/test.lock")
+    vim.uv.fs_close = close
+    assert.is_true(ok)
+    assert.is_nil(lock)
+    assert.equals("marker close failed", err)
+    assert.same({}, vim.fn.readdir(data))
+  end)
+
   it("preserves locks whose owner cannot be identified as local", function()
     State.add_paths("initial")
     local lock = path .. ".lock"
