@@ -103,6 +103,7 @@ local function mason_server(path)
   return { PATH = store .. "/bin" }
 end
 
+local Exit = dofile(vim.fs.dirname(vim.fs.abspath(arg[0])) .. "/clangd_exit.lua")
 local function exercise()
   source(root)
   source(sibling)
@@ -110,6 +111,7 @@ local function exercise()
   database(root .. "/build release", "RELEASE_BUILD")
   vim.lsp.config("clangd", {
     root_markers = { ".probe" },
+    on_exit = Exit.record,
     filetypes = { "cpp" },
     cmd_env = arg[3] and mason_server(arg[3]) or nil,
     cmd = {
@@ -172,14 +174,14 @@ local function exercise()
   verify("RELEASE_BUILD")
   assert(launches == 2, "expected exactly one worker per build")
   scoper.dispose()
+  return { other, debug_id, release_id }
 end
-local ok, err = xpcall(exercise, debug.traceback)
-for _, client in ipairs(vim.lsp.get_clients()) do
-  client:stop(true)
-end
-vim.wait(5000, function()
-  return #vim.lsp.get_clients() == 0
-end)
+local ok, result = xpcall(exercise, debug.traceback)
+local stopped = Exit.shutdown()
 vim.fn.delete(base, "rf")
-assert(ok, err)
+assert(ok, result)
+assert(stopped, "clangd failed to shut down")
+for _, id in ipairs(result) do
+  Exit.check(id)
+end
 print("Verified native sibling, gated startup, build switch and unchanged refresh")

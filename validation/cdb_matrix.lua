@@ -65,7 +65,9 @@ if server then
   local file = project .. "/source tree/p1/unit 0.cpp"
   vim.cmd.edit(vim.fn.fnameescape(file))
   vim.bo.filetype = "cpp"
+  local Exit = dofile(vim.fs.dirname(vim.fs.abspath(arg[0])) .. "/clangd_exit.lua")
   local id = assert(vim.lsp.start({
+    on_exit = Exit.record,
     name = "clangd",
     cmd = {
       server,
@@ -77,7 +79,6 @@ if server then
     },
     root_dir = project,
   }))
-  local client = assert(vim.lsp.get_client_by_id(id))
   local ready = vim.wait(90000, function()
     for _, diagnostic in ipairs(vim.diagnostic.get(0)) do
       if diagnostic.message:find("SCOPER_READY", 1, true) then return true end
@@ -85,11 +86,10 @@ if server then
     return false
   end, 5)
   report.ready_ms = now() - started
-  client:stop(true)
+  local stopped = Exit.shutdown()
   assert(ready, "missing database-dependent diagnostic: " .. vim.inspect(vim.diagnostic.get(0)))
-  assert(vim.wait(5000, function()
-    return not vim.lsp.get_client_by_id(id)
-  end, 5))
+  assert(stopped, "clangd failed to shut down")
+  Exit.check(id)
 end
 
 stats = 0

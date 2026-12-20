@@ -147,7 +147,8 @@ The fixture starts two clients with `vim.lsp.enable()` and waits for diagnostics
 controlled by the selected compiler flags. It checks the filtered rows,
 switches Debug to Release and verifies one new client, a stable sibling
 client and no restart on an unchanged automatic refresh. Each build launches
-one worker. The Neovim 0.13 Linux and Windows jobs run both commands when
+one worker. The fixture checks a clean exit for all three clients, including
+the one replaced by the build switch. The Neovim 0.13 Linux and Windows jobs run both commands when
 the system clangd executable is installed.
 
 On Windows, append a third argument to the second command for the path
