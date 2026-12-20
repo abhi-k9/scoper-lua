@@ -1,85 +1,96 @@
-// Fresh 0.5.9. Both prompts are read-only views of one workspace.
+// Each prompt owns its workspace, child and results. Fresh can deliver a late
+// cancellation after the next prompt (even of the same kind) has opened.
 const editor = getEditor();
-const scopePrompt = "scoper-read-scope";
-const filePrompt = "scoper-read-file";
+type ScoperPrompt = {
+  id: string;
+  kind: "scope" | "file";
+  root: string;
+  input: string;
+  choices: string[];
+  job?: ReturnType<typeof editor.spawnProcess>;
+};
+let active: ScoperPrompt | undefined;
 let generation = 0;
-let pending: ReturnType<typeof editor.spawnProcess> | null = null;
-let root = "";
-let choices: { id: string; text: string; value: string }[] = [];
 
 function cancel() {
-  generation++;
-  if (pending) pending.kill();
-  pending = null;
+  const closed = active;
+  active = undefined;
+  closed?.job?.kill();
 }
 
-function suggest(input: string) {
-  const query = input.toLowerCase();
+function suggest(prompt: ScoperPrompt) {
+  const query = prompt.input.toLowerCase();
   const matches = [];
-  for (const choice of choices) {
-    if (!query || choice.text.toLowerCase().includes(query)) matches.push(choice);
+  // Allocate suggestion objects only for the visible page.
+  for (const value of prompt.choices) {
+    if (!query || value.toLowerCase().includes(query)) {
+      matches.push({ id: value, text: value, value });
+    }
     if (matches.length === 200) break;
   }
   editor.setPromptSuggestions(matches);
 }
 
-async function load(prompt: string, args: string[], title: string) {
+async function load(root: string, scope?: string) {
   cancel();
-  const current = generation;
-  choices = [];
-  editor.startPrompt(title, prompt);
+  const kind = scope === undefined ? "scope" : "file";
+  const prompt: ScoperPrompt = {
+    id: "scoper-read-" + kind + "-" + ++generation, kind, root, input: "", choices: [],
+  };
+  active = prompt;
+  const title = kind === "scope" ? "Choose a Scoper scope" : "Open a scoped file";
+  const args = scope === undefined ? ["scope", "list"] : ["files", "--scope", scope];
+  if (editor.startPrompt(title, prompt.id) === false || active !== prompt) {
+    if (active === prompt) cancel();
+    return;
+  }
   editor.setPromptSuggestions([]);
   try {
-    pending = editor.spawnProcess("scoper", ["--project-root", root, ...args, "--json"], root);
-    const run = await pending;
-    if (generation !== current || editor.getCwd() !== root) return;
+    prompt.job = editor.spawnProcess("scoper", ["--project-root", root, ...args, "--json"], root);
+    const run = await prompt.job;
+    if (active !== prompt || editor.getCwd() !== root) return;
+    if (!run.stdout && run.stderr) throw new Error(run.stderr);
     const reply = JSON.parse(run.stdout);
-    if (run.exit_code !== 0 || !reply.ok || reply.protocol !== 1) {
+    if (run.exit_code !== 0 || reply.ok !== true || reply.protocol !== 1) {
       throw new Error(reply.error?.message || run.stderr || "Scoper protocol mismatch");
     }
-    const values: string[] = prompt === scopePrompt ? reply.result.names :
-      reply.result.records.map((record: {path: unknown}) => record.path).filter((path: unknown) => typeof path === "string");
-    choices = values.map(value => ({ id: value, text: value, value }));
-    suggest(queryText);
-    if (!choices.length) editor.setStatus("No eligible files in this scope");
+    const values = kind === "scope" ? reply.result.names :
+      reply.result.records.map((record: { path: unknown }) => record.path);
+    // Fresh opens text paths only. A protocol bytes object is not a filename.
+    prompt.choices = values.filter((value: unknown) => typeof value === "string");
+    suggest(prompt);
+    if (!prompt.choices.length) editor.setStatus(kind === "scope" ? "No saved scopes" : "No eligible files in this scope");
   } catch (err) {
-    if (generation === current && editor.getCwd() === root) editor.setStatus("Scoper: " + String(err));
+    if (active === prompt && editor.getCwd() === root) editor.setStatus("Scoper: " + String(err));
   } finally {
-    if (generation === current) pending = null;
+    prompt.job = undefined;
   }
 }
-let queryText = "";
-registerHandler("scoper_pick", () => {
-  root = editor.getCwd();
-  queryText = "";
-  return load(scopePrompt, ["scope", "list"], "Choose a Scoper scope");
-});
+
+registerHandler("scoper_pick", () => load(editor.getCwd()));
 editor.on("prompt_changed", event => {
-  if (event.prompt_type === scopePrompt || event.prompt_type === filePrompt) {
-    queryText = event.input;
-    suggest(queryText);
+  if (active && event.prompt_type === active.id) {
+    if (editor.getCwd() !== active.root) {
+      cancel();
+      editor.setPromptSuggestions([]);
+    } else {
+      active.input = event.input;
+      suggest(active);
+    }
   }
   return true;
 });
 editor.on("prompt_cancelled", event => {
-  if (event.prompt_type === scopePrompt || event.prompt_type === filePrompt) cancel();
+  if (event.prompt_type === active?.id) cancel();
   return true;
 });
 editor.on("prompt_confirmed", event => {
-  if (event.prompt_type !== scopePrompt && event.prompt_type !== filePrompt) return true;
-  // Confirmation closes the prompt even when the user typed an unknown
-  // value or pressed Enter while the process was still loading.
-  if (editor.getCwd() !== root || !choices.some(x => x.value === event.input)) {
-    cancel();
-    return true;
-  }
-  if (event.prompt_type === scopePrompt) {
-    queryText = "";
-    load(filePrompt, ["files", "--scope", event.input], "Open a scoped file");
-  } else {
-    cancel();
-    editor.openFile(event.input);
-  }
+  const prompt = active;
+  if (!prompt || event.prompt_type !== prompt.id) return true;
+  cancel();
+  if (editor.getCwd() !== prompt.root || !prompt.choices.includes(event.input)) return true;
+  if (prompt.kind === "scope") load(prompt.root, event.input);
+  else editor.openFile(event.input);
   return true;
 });
 editor.registerCommand("Scoper: Find File", "Open a file in a saved project scope", "scoper_pick");
