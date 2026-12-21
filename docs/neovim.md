@@ -92,6 +92,7 @@ absolute path to change its interpretation. Existing state is left intact.
 | `:ScoperExclude [glob]` | Add a deny pattern (e.g. `**/dist/**`); the whole argument is one glob. A glob `vim.glob` can't parse is refused with a warning. No args → prompt. |
 | `:ScoperRemoveExclude [glob]` | Remove a deny pattern. No args → multi-select picker of current excludes. |
 | `:ScoperClear` | Empty includes of active scope (excludes kept). |
+| `:ScoperCompileInfo [path]` | [Inspect recorded compilation commands](#inspect-compilation-commands) for the current buffer or a supplied path. |
 | `:ScoperExplain [path]` | Explain one scope decision. With no argument, inspect the current buffer. Relative paths use the project root. |
 | `:ScoperShow` | Panel: scope, project/revision, persistence and selected/effective database status. |
 
@@ -211,7 +212,7 @@ The panel shows the current file decision and matching rules before long lists.
 Press `s` to switch scopes, `a` to add paths, `d` to remove includes, `e` to
 exclude, `t` to toggle filtering, `f` to find files or `g` to grep. Press
 `b` to choose a discovered build, enter a custom path, or restore automatic
-selection. The choices expire if the project or scope changes. Press `r` to
+selection. Press `i` for the current file’s recorded commands. The choices expire if the project or scope changes. Press `r` to
 refresh this snapshot, `q` or Esc to close it. See `:help scoper`.
 
 A running worker shows elapsed milliseconds. Press `x` while it runs to
@@ -426,6 +427,96 @@ vim.keymap.set("n", s .. "r", "<cmd>ScoperReplace<cr>",{ desc = "Scope replace (
 
 To show the active scope in lualine, add `require("scoper").lualine` to a
 section such as `lualine_x`.
+
+## Inspect compilation commands
+
+Run `:ScoperCompileInfo` from a named source buffer, or press `i` in
+`:ScoperShow`. To check another path or compare builds, try
+
+```vim
+:ScoperCompileInfo src/main.cpp
+:ScoperCompileInfo src/file\ with\ spaces.cpp
+:ScoperDatabase build/release
+:ScoperCompileInfo include/engine.hpp
+```
+
+Paths are literal and relative to the project root. The source need not
+exist on disk. The database selection command changes the saved build and
+can trigger the usual managed refresh. Inspection itself only reads. It
+works without a picker, a companion executable or a running language server.
+
+Use `]c` and `[c` to cycle through commands in original order, `/` to
+search the displayed entry, `n` and `N` to move between hits and `r` to read
+again. Press `q` or Esc to return. Visually select text and yank as usual,
+or press `yc` to copy just the selected invocation into the unnamed register.
+This copies the JSON argument array when available, otherwise the command
+string. **Treat the view, registers and CLI output as sensitive.** Build
+flags can contain credentials or proprietary paths. Check your clipboard,
+register history and session recording settings before copying or sharing.
+
+### Reading the snapshot
+
+* **Recorded command** shows the database fields. Two records for the same
+  file can use different output directories, definitions or standards.
+  Choose which one to read. Scoper does not know which clangd picked.
+* **Scope** reports the decisive rule. A file such as `src/generated/a.cpp`
+  can have a recorded command but be excluded by `**/generated/**`. With
+  `selected` mode that exclusion affects search while the build stays whole.
+  A current filtered object permits an exact membership deduction from the
+  source record and the same predicate used by the filter.
+* **Preparation** describes the available object. `pending` means no current
+  object is available. `stale` means an older object remains. Neither starts
+  a job or promises a refresh. Inspect `:ScoperShow` for preparation status.
+  Native and disabled modes let you read a selected source without claiming
+  clangd uses it. Manual mode describes what an explicit reload would use.
+* **Interpretation hints** group recorded flags. Paths stay as written,
+  relative to each entry's working directory. Known wrappers, POSIX quoting
+  and Windows CRT quoting are best effort. Multiple standards or conflicting
+  definitions remain visible. Ambiguous shell expressions can yield only
+  raw text. Scoper never runs the command, expands variables or reads `@files`.
+* **No exact entry** is common for headers. clangd may borrow a command
+  from a source file or use fallback flags. Check the including source and
+  clangd's own logs locally to establish its actual choice.
+
+For a missing or ambiguous build, choose a path with `:ScoperDatabase`.
+If the generator is still writing JSON, wait for it to finish and press `r`.
+A scope change invalidates the view. While it is open, Scoper checks the
+displayed database file identities once a second. Refresh to observe new
+discovery candidates, a changed custom resolver or a newly prepared object.
+
+### Lua inspection API
+
+```lua
+local scoper = require("scoper")
+local cancel = scoper.compile_info(nil, function(info, err)
+  if err then
+    vim.notify(err.message, vim.log.levels.WARN)
+    return
+  end
+  -- Keep command contents out of notifications.
+  vim.notify(("Exact compilation entries: %d"):format(info.count))
+end)
+-- To abandon this request before delivery, call cancel().
+```
+
+Pass a project-relative or absolute string in place of `nil`. The callback
+runs asynchronously on the editor thread with `(report, nil)` or
+`(nil, {code, message})`. See the [shared result fields](interface.md#inspect-a-compilation-command).
+The editor adds `manual` for legacy manual integration. `worker_failed`
+covers a failed start, broken pipe or two-minute timeout. Changed project,
+scope, build or database generations yield `stale`. Calling `cancel()`
+repeatedly is safe and suppresses only that listener. Disposal invalidates
+outstanding work. Exit abandons callbacks. A Lua caller owns the result
+and should cancel when its own UI disappears.
+
+For a compact build selector use `scoper.build_status().label`. The returned
+table contains `mode`, `manual`, `database` (last resolution or configured
+choice) and `resolved` (the last successful path when known). The label
+defaults to `auto`. It is a display hint and may be shared by multiple
+builds. Render it as plain text. This accessor performs no discovery,
+filesystem checks or user callbacks. Listen to [ScoperChanged](#events)
+for accepted state changes. Keep `status_snapshot()` and `compile_info()`
+out of redraw callbacks.
 
 ## clangd integration
 

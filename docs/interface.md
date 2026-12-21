@@ -22,6 +22,7 @@ If search cannot start, check `scoper doctor --json` and the installation.
 | `scope match PATH...`, `scope query` | Check membership or report bounded search roots using the saved scope. The API also accepts an unsaved snapshot. |
 | `scope explain PATH` | Explain a single decision, including the decisive include and exclusion when present. |
 | `files [--null\|--json\|--jsonl]`, `grep [-F] -e PATTERN [--json\|--jsonl]` | Traverse with ripgrep and apply the captured exact predicate. Grep uses smart-case regex matching or fixed strings with `-F`. Both accept `--scope NAME` for a temporary named selection. Missing restricted roots yield empty results. |
+| `compile-info PATH [--json]` | [Inspect exact compilation entries](#inspect-a-compilation-command), scope decisions and preparation status. |
 | `database list/current/select/clear/prepare` | Inspect candidates, save an explicit path or directory, or prepare the effective compilation database. Ambiguous discovery requires an explicit selection. Prepare is strict by default. With `--fallback`, inspect `disposition`, `diagnostic` and `argv` when preparation is unavailable. |
 | `lsp info`, `lsp clangd-config` | Inspect the current mode or prepare the compilation database and report the command-line arguments to apply to clangd. `clangd-config` also accepts `--fallback`. The editor owns server restarts. |
 | `config show/export`, `cache info` | Report configuration sources, export saved scope definitions to .scoper.json or locate the cache. Export uses no-clobber creation by default. Use `--overwrite` to replace a regular config file. |
@@ -60,6 +61,60 @@ an exclusion relative to any admitting include wins. `relative` is the
 comparison string for that decision, after platform case folding. It can
 be absolute outside the project when there are no includes. Membership
 does not check existence or ripgrep ignore files.
+
+## Inspect a compilation command
+
+Use the saved scope and project selection, even when clangd integration is
+disabled. The command reads the original database without generating a
+filtered copy. A separate CLI process sees saved state and its own cache
+location. An editor can have unsaved rules or a different prepared object.
+
+```sh
+scoper compile-info src/main.cpp
+scoper compile-info 'src/file with spaces.cpp' --json
+scoper compile-info include/engine.hpp --json
+```
+
+The protocol operation also uses the hyphenated name.
+
+```json
+{"protocol":1,"op":"compile-info","project_root":"/work/engine","input":{"path":"src/main.cpp"}}
+```
+
+| Field | Meaning |
+|---|---|
+| `root`, `path`, `scope`, `enabled` | Project, normalized source path, active name and filtering switch. |
+| `decision` | Search membership with `matched`, `reason` and applicable `include` or `exclude`. |
+| `mode`, `database`, `effective_database` | Configured integration mode, selected original and available Scoper target. The target is absent for native discovery, disabled integration or an unprepared copy. |
+| `preparation` | `cached` for a current filtered object, `selected` for a complete build, `empty_scope` or `scope_disabled` for an unrestricted source, `pending` or `stale` for an unavailable current object, or `native` or `disabled`. |
+| `lookup` | `stream` validates the source, `index` reuses preparation offsets and `memory` reuses a live editor worker's locations. `source_stamp` and optional `effective_stamp` identify observed generations. |
+| `count`, `in_original`, `entries` | Exact matches in original order. Zero and an empty list are a successful result, including for a header. |
+| `in_filtered` | Boolean derived from original membership and the filter decision only for a current filtered object. An absent field means unknown or inapplicable. |
+
+Each entry preserves `file`, `directory`, an optional string `output` and
+the original `arguments` and/or `command`. Read `entries[0]` in JSON clients
+or `entries[1]` in Lua for the first record. When both forms are present,
+hints use `arguments`. Otherwise `syntax` names the assumed quoting rules
+and `tokens` is present only if splitting succeeded. `compiler` is the
+candidate driver after recognized `wrappers`. Lists include `standards`,
+`defines`, `undefines`, `includes`, `system_includes`, `flags` (other
+option tokens), `response_files` and `warnings`. Consult the raw invocation
+for ordering, unknown options and operands. The inspector uses native
+path rules, resolves relative working directories against the project
+and never guesses an effective standard or a clangd runtime command.
+
+**Privacy** — use synthetic output in reports. Commands can expose secrets.
+Only explicit inspection returns the invocation. Plain output escapes
+control characters. JSON preserves the strings. No shell, compiler, wrapper
+or response file is evaluated.
+
+For `missing_database` or `ambiguous_database` run `scoper database list`
+and `scoper database select build/debug`. Regenerate an `invalid_database`
+and repeat a `stale` request after the writer finishes. These failures and
+`too_large` exit with status 4. Inspection rejects more than 4,096 matching
+records, 1 MiB of matching record bytes or 16,384 argument tokens in total.
+The editor pipe also limits a reply to 4 MiB. Errors never silently truncate
+the list of matches.
 
 ## Prepare a clangd database
 

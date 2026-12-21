@@ -45,6 +45,7 @@ Scope management                                             *scoper-scopes*
     Explain the current file or a supplied path. Show opens an interactive
     snapshot. s switches scope, a adds paths, d removes paths, e excludes,
     t toggles, b chooses a build, f finds, g greps and r refreshes the view.
+    i inspects recorded commands for the current file.
     x cancels running preparation and its queued refresh. Existing clients
     stay attached. Retry with :ScoperLspReload. q or Esc closes the panel.
 
@@ -64,6 +65,25 @@ Build selection                                               *scoper-build*
     another build. Selection survives a scope switch. Each relative file
     uses its own command directory. Duplicate commands keep source order.
 
+:ScoperCompileInfo [path]                                *:ScoperCompileInfo*
+    Inspect the current file or a project-relative or absolute path.
+    [c and ]c cycle through recorded commands. / searches, r refreshes,
+    yc copies the selected argv as JSON or the raw command. q or Esc
+    closes the float. Flags and paths can contain secrets.
+    An excluded file can still have an original record. Filter membership
+    is derived only for a current prepared object. A missing header entry
+    can lead clangd to infer flags. No command or @file is executed.
+    Use :ScoperDatabase to resolve an ambiguous or missing build.
+>
+    :ScoperCompileInfo src/main.cpp
+    :ScoperCompileInfo include/engine.hpp
+<
+    require("scoper").compile_info(path, callback) returns a cancellation
+    function. Pass nil for the current buffer. The callback receives a
+    report with entries and count or nil plus an error with code and
+    message. Cancellation suppresses delivery. Use build_status().label
+    on redraw and User ScoperChanged to follow selection changes.
+
 :ScoperLspReload                                          *:ScoperLspReload*
     Refresh managed clangd after a rebuild or cancellation. An automatic
     reload keeps active clients on a partial write. Check :ScoperShow for
@@ -76,7 +96,7 @@ Build selection                                               *scoper-build*
       lsp = { mode = 'filtered', startup = 'prepare' },
     })
 <
-    Background jobs use a compatible Scoper CLI when available. A failed
+    Preparation jobs use a compatible Scoper CLI when available. A failed
     probe falls back to headless Neovim. Set executable = false as above
     to always use Neovim.
 
