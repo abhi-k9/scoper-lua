@@ -12,6 +12,8 @@ end
 
 function M.open(path)
   M.close()
+  -- Reconcile a silent global cwd change before registering the new float.
+  require("scoper.state").root()
   local source, origin = api.nvim_get_current_buf(), api.nvim_get_current_win()
   path = path or api.nvim_buf_get_name(source)
   local buf, win = require("scoper.ui").show_lines({}, "Scoper — compilation", nil, nil, {
@@ -128,7 +130,10 @@ function M.open(path)
     clear()
     vim.schedule(view.close)
   end
-  api.nvim_create_autocmd("BufWipeout", { group = group, buffer = source, callback = close_later })
+  api.nvim_create_autocmd(
+    { "BufDelete", "BufWipeout" },
+    { group = group, buffer = source, callback = close_later }
+  )
   api.nvim_create_autocmd(
     "WinClosed",
     { group = group, pattern = tostring(origin), callback = close_later }

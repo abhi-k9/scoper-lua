@@ -41,6 +41,17 @@ describe("compilation command hints", function()
     assert.equals(3, #info.warnings)
   end)
 
+  it("keeps POSIX absolute operands separate from CL flags", function()
+    local info = Compiler.describe({ arguments = { "c++", "/Users/example/main.cpp", "/Data/X" } })
+    assert.same({}, info.undefines)
+    assert.same({}, info.defines)
+    local cl =
+      Compiler.describe({ directory = ".", command = [[cl /Iinc\api /DNAME=1 /U OLD /std:c17]] })
+    assert.same({ [[inc\api]] }, cl.includes)
+    assert.same({ "OLD" }, cl.undefines)
+    assert.same({ "c17" }, cl.standards)
+  end)
+
   it("handles POSIX quoting without expanding expressions", function()
     local info = Compiler.describe({
       directory = "/project",
@@ -143,6 +154,41 @@ describe("portable compilation lookup", function()
     assert.equals(cc, missing.effective_database)
     assert.matches("may infer", table.concat(Text.lines(missing)))
     assert.same(before, vim.fn.readfile(cc, "b"))
+  end)
+
+  it("reports ambiguous discovery and excessive results without losing arbitrary rows", function()
+    local _, ambiguous = Info.request(root, cache, { ambiguous = true }, "main.cpp")
+    assert.equals("ambiguous_database", ambiguous.code)
+    write({ { file = "x.cpp", directory = root, command = string.rep("x", 1024 * 1024) } })
+    local result, err = reader(request("x.cpp"))
+    assert.is_nil(result)
+    assert.equals("too_large", err.code)
+    assert.equals(0, report("native", "missing.h").count)
+  end)
+
+  it("reads quoted Windows drive and UNC records with the native path rules", function()
+    write({
+      { file = [[..\src\main.cpp]], directory = [[C:\project\obj]], command = "cl /DWIN" },
+      { file = "main.cpp", directory = [[\\server\share\src]], command = "cl /DNET" },
+    })
+    local windows = Path.is_windows
+    Path.is_windows = true
+    local ok, err = pcall(function()
+      assert.equals("WIN", reader(request("c:/PROJECT/src/MAIN.cpp")).entries[1].defines[1])
+      assert.equals("NET", reader(request("//server/share/src/main.cpp")).entries[1].defines[1])
+    end)
+    Path.is_windows = windows
+    assert(ok, err)
+  end)
+
+  it("escapes terminal controls and never evaluates shell or response-file text", function()
+    local command = "clang -DNAME=\27[2J @secret && touch " .. root .. "/executed"
+    write({ { file = "x.cpp", directory = root, command = command } })
+    local result = report("native", "x.cpp")
+    assert.equals(command, result.entries[1].command)
+    assert.is_nil(result.entries[1].compiler)
+    assert.is_nil(table.concat(Text.lines(result)):find("\27"))
+    assert.is_nil(vim.uv.fs_stat(root .. "/executed"))
   end)
 
   it("separates configured mode from scope membership", function()

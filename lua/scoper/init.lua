@@ -318,8 +318,15 @@ function M.build_status()
     saved, resolved = state.build_selection()
   end
   local lsp = M.config.lsp or {}
+  local database = resolved or saved or (M.config.compilation_database or {}).path
+  local label
+  if type(database) == "string" then
+    local dir = database:gsub("[/\\]compile_commands%.json$", ""):gsub("[/\\]+$", "")
+    label = dir:match("[^/\\]+$")
+  end
   return {
-    database = saved or (M.config.compilation_database or {}).path or resolved,
+    database = database,
+    label = label or "auto",
     resolved = resolved,
     mode = lsp.mode or "filtered",
     manual = not lsp.mode and not lsp.clangd,
