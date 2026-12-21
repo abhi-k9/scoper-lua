@@ -1,5 +1,5 @@
 local words =
-  "project status doctor scope include exclude files grep database lsp config state cache completion version help"
+  "project status doctor scope include exclude files grep database compile-info lsp config state cache completion version help"
 return function(shell)
   if shell == "bash" then
     return "complete -W '" .. words .. "' scoper"

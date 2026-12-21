@@ -98,6 +98,25 @@ def exercise(executable, nvim):
                       expected=2)["code"] == "unsupported_operation"
         caps = invoke("version")["capabilities"]
         assert {"scope.explain", "cdb.worker.v1", "cdb.worker.v2"} <= set(caps)
+        assert "compile-info" in caps
+        assert invoke("compile-info", "missing.h", expected=4)["code"] == "missing_database"
+        source = project / "compile_commands.json"
+        payload = json.dumps([
+            dict(directory=".", file="src/one.cpp", arguments=["clang++", "-Iinc dir", "@private"]),
+            dict(directory=str(project), file="src/one.cpp", command="cc -DB=2 -c src/one.cpp"),
+        ]).encode()
+        source.write_bytes(payload)
+        report = invoke("compile-info", "src/one.cpp")
+        assert report["count"] == 2 and report["entries"][0]["includes"] == ["inc dir"]
+        assert report["entries"][1]["defines"] == ["B=2"]
+        assert b"Recorded command 2 of 2" in invoke("compile-info", "src/one.cpp", machine=False)
+        request = dict(protocol=1, op="compile-info", project_root=str(project), input={"path": "header.h"})
+        assert invoke("api", "--protocol", "1", stdin=json.dumps(request).encode())["count"] == 0
+        assert source.read_bytes() == payload
+        source.write_bytes(b'[{"command":"private"}]')
+        error = invoke("compile-info", "src/one.cpp", expected=4)
+        assert error["code"] == "invalid_database" and "private" not in error["message"]
+        source.unlink()
         info = invoke("status")
         assert info["scope"] == "default"
         assert invoke("database", "prepare", expected=4)["code"] == "missing_database"

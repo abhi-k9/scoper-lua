@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # An offline rebuild has no Git index. Keep the exact inputs here so local
 # plugins, editor backups and credentials never travel in the appended ZIP.
 SHARED = (
-    "cdb", "database", "json_codec", "json_tokens", "locations", "lock",
+    "cdb", "compiler", "database", "inspection", "inspection_text", "json_codec", "json_tokens", "locations", "lock",
     "migration", "path", "preparation", "project_config", "records", "row_index",
     "scope", "session", "state_json", "store", "util", "vendor/decoder", "windows",
 )

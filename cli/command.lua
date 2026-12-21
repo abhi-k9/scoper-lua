@@ -77,6 +77,7 @@ local fields = {
   ["grep"] = { pattern = "string", literal = "boolean?", scope = "string?" },
   ["state.migrate"] = { from = "path", to = "path?", dry_run = "boolean?", rollback = "boolean?" },
   ["completion"] = { shell = "string" },
+  ["compile-info"] = { path = "path" },
   ["scope.explain"] = { snapshot = "object?", path = "path" },
   ["scope.match"] = { snapshot = "object?", paths = "paths" },
   ["scope.query"] = { snapshot = "object?" },
@@ -161,7 +162,12 @@ local function execute(op, root, input, options)
     validate_snapshot(input.snapshot)
     return match(op, root, input, input.snapshot.definition, input.snapshot.enabled, options.format)
   end
-  local project = Project.open(root, options.state_dir)
+  local project = Project.open(root, options.state_dir, op == "compile-info")
+  if op == "compile-info" then
+    local report = Project.inspect(project, input.path)
+    if options.format == "json" then return report end
+    return table.concat(require("scoper.inspection_text").lines(report), "\n")
+  end
   if op == "scope.match" or op == "scope.query" or op == "scope.explain" then
     local state = project.session
     return match(op, root, input, state.active_scope(), state.is_enabled(), options.format)

@@ -44,6 +44,20 @@ local function selection(project)
   if project.session.database() then opts.path = project.session.database() end
   return require("scoper.database").resolve(project.root, opts, nil, false)
 end
+function M.inspect(project, path)
+  local Info = require("scoper.inspection")
+  local job, err = Info.request(project.root, project.cache, selection(project), path)
+  if not job then fail(err.message, err.code, 4) end
+  -- Reuse a sidecar only if it carries this host’s preparation policy.
+  job.require_native_directory = true
+  local matches, failure = Info.reader(false)(job)
+  if not matches then fail(failure.message, failure.code, 4) end
+  local mode = (project.config.lsp or {}).mode or "filtered"
+  local report, changed = Info.report(job, matches, project.session, project.cache, mode)
+  if not report then fail(changed.message, changed.code, 4) end
+  return report
+end
+
 local function database(project, op, fallback)
   local mode = (project.config.lsp or {}).mode or "filtered"
   local selected = selection(project)
