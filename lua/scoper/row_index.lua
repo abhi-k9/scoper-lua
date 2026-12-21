@@ -48,7 +48,7 @@ local function select_rows(fd, data, keep, size)
     offset, length = tonumber(offset), tonumber(length)
     assert(directory and next_pos and offset >= previous and length > 0 and offset + length <= size)
     previous, pos, total = offset + length, next_pos, total + 1
-    if keep({ file = file, directory = directory }) then
+    if keep({ file = file, directory = directory }, offset, length) then
       if offset + length > start + #chunk then
         start = offset
         chunk = assert(Host.uv.fs_read(fd, math.max(CHUNK, length), start))
@@ -74,6 +74,17 @@ local function reuse(job, keep, id)
   local ok, output, count, total = pcall(select_rows, fd, data, keep, job.meta.source.size)
   Host.uv.fs_close(fd)
   if ok then return output, count, total end
+end
+
+-- Read-only consumers may build a projection of locations in source order.
+-- On failure discard even a partial projection before streaming the source.
+function M.visit(job, visit)
+  local function skip(entry, offset, length)
+    visit(entry, offset, length)
+    return false
+  end
+  local ok, output = pcall(reuse, job, skip, generation(job))
+  return ok and output ~= nil
 end
 
 -- The sidecar is advisory. A partial write, race with a new generation or
