@@ -80,7 +80,8 @@ local prefixes = {
   { "--std=", "standards" },
   { "/std:", "standards" },
 }
-local function option(arg)
+local function option(arg, msvc)
+  if not msvc and arg:sub(1, 1) == "/" then return end
   if arg:match("^/INCREMENTAL") or arg:match("^/DEBUG") or arg:match("^/IMPLIB") then return end
   for _, pair in ipairs(prefixes) do
     local prefix = pair[1]
@@ -112,10 +113,14 @@ function M.describe(row)
   -- Prefer the lossless argv form. A command string can only give hints.
   local argv = row.arguments
   if not argv then
-    local windows = row.directory:match("^%a:[/\\]")
+    local executable = row.command:lower():match("^%s*([^%s]+)")
+    local name = executable and basename(executable)
+    local windows = name == "cl"
+      or name == "clang-cl"
+      or row.directory:match("^%a:[/\\]")
       or row.directory:match("^[/\\][/\\]")
       or row.command:match('^%s*"?%a:[/\\]')
-      or row.command:lower():match("^%s*cl%.exe%s")
+      or row.command:match('^%s*"?\\\\')
     info.syntax = windows and "windows" or "posix"
     argv = split(row.command, windows)
     if not argv then
@@ -142,11 +147,13 @@ function M.describe(row)
     return info
   end
   info.compiler = driver
+  local name = basename(driver)
+  local msvc = name == "cl" or name == "clang-cl" or name == "icl" or name == "icx-cl"
   i = i + 1
   while i <= #argv do
     local arg = argv[i]
-    if arg == "--" or arg:lower() == "/link" then break end
-    local key, value = option(arg)
+    if arg == "--" or (msvc and arg:lower() == "/link") then break end
+    local key, value = option(arg, msvc)
     if key then
       if value == "" then
         i = i + 1
@@ -160,7 +167,7 @@ function M.describe(row)
       end
     elseif arg:sub(1, 1) == "@" then
       info.response_files[#info.response_files + 1] = arg
-    elseif arg:match("^[-/]") and arg ~= row.file then
+    elseif (arg:match("^-") or (msvc and arg:match("^/"))) and arg ~= row.file then
       info.flags[#info.flags + 1] = arg
     end
     i = i + 1

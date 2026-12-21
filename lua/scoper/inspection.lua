@@ -7,6 +7,7 @@ local Scope = require("scoper.scope")
 local Preparation = require("scoper.preparation")
 local M = {}
 local MAX_BYTES = 1024 * 1024
+local MAX_ARGUMENTS = 16384
 
 local errors = {
   invalid_path = "Provide a source path or open a named source buffer.",
@@ -54,7 +55,7 @@ local function projection(target, key, retain)
     local name = key(entry)
     if rows then
       count, bytes = count + 1, bytes + #name
-      if count > 50000 or bytes > 4 * 1024 * 1024 then rows = nil end
+      if count > 65536 or bytes > 8 * 1024 * 1024 then rows = nil end
     end
     local ranges
     if name == target then
@@ -97,7 +98,7 @@ end
 
 local function read_matches(fd, ranges, key, target)
   if #ranges > 8192 then return nil, M.error("too_large") end
-  local entries, size = {}, 0
+  local entries, size, operands = {}, 0, 0
   for i = 1, #ranges, 2 do
     local length = ranges[i + 1]
     size = size + length
@@ -106,34 +107,47 @@ local function read_matches(fd, ranges, key, target)
     assert(#bytes == length)
     local row = Host.json.decode(bytes)
     assert(key(row) == target)
-    entries[#entries + 1] = require("scoper.compiler").describe(row)
+    -- Bound the number of display lines even for many tiny JSON strings.
+    if row.arguments and #row.arguments > MAX_ARGUMENTS then return nil, M.error("too_large") end
+    local entry = require("scoper.compiler").describe(row)
+    operands = operands + #(entry.arguments or entry.tokens or {})
+    if operands > MAX_ARGUMENTS then return nil, M.error("too_large") end
+    entries[#entries + 1] = entry
   end
   return entries
 end
 
 -- A reader belongs to one process. Pass false in a single-shot CLI.
 function M.reader(retain)
-  local previous, locations
+  local previous, locations, partial
   return function(job)
     if not M.current(job) then return nil, M.error("stale") end
     local key = Cdb.classifier(Path.fold, job.root)
     local target = Path.fold(job.path)
     local ranges, method
-    if
-      locations
+    local same = previous
       and previous.root == job.root
       and previous.cc == job.cc
       and Cdb.same_stamp(previous.meta.source, job.meta.source)
-    then
+    if same and (not partial or locations[target]) then
       ranges, method = locations[target] or {}, "memory"
     else
-      locations, previous = nil, nil
-      local ok, found, rows, source = pcall(locate, job, key, target, retain)
+      -- Above the projection cap remember only the latest exact query.
+      -- A different target still gets a complete scan, without rebuilding
+      -- and dropping a large partial table on every request.
+      local project = retain and not same
+      if previous then
+        locations, previous = nil, nil
+        Cdb.step_gc(job.meta.source.size)
+      end
+      local ok, found, rows, source = pcall(locate, job, key, target, project)
       if not M.current(job) then return nil, M.error("stale") end
       if not ok then return nil, M.error("invalid_database") end
       if not found then return nil, rows end
       ranges, method = found, source
-      locations, previous = rows, job
+      if retain then
+        locations, previous, partial = rows or { [target] = found }, job, not rows
+      end
     end
     local fd = Host.uv.fs_open(job.cc, "r", 0)
     if not fd then return nil, M.error("stale") end

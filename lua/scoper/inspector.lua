@@ -27,6 +27,7 @@ function M.request(path, callback)
   end
 
   return Client.request(job, function(result, failure)
+    if failure and failure.code == "stale" then return callback(nil, failure) end
     -- Re-resolve even a coalesced job for every listener. Earlier callbacks
     -- can synchronously replace project state or the selected database.
     if
