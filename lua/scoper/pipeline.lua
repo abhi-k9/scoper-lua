@@ -26,6 +26,7 @@ function M.resolve(context)
     pcall(Database.resolve, State.root(), opts, context, (config().lsp or {}).mode == nil)
   local selection = ok and result
     or { candidates = {}, reason = "database resolution failed: " .. tostring(result) }
+  State.note_selection(selection.path)
   return vim.deepcopy(selection)
 end
 -- Reuse a resolution only within the same operation. Independent callers still
@@ -200,16 +201,13 @@ end
 -- opts.no_sync (used by the strict startup gate) reports failure instead.
 -- A worker timeout reports no prepared output; lsp.lua chooses the fallback.
 -- ---------------------------------------------------------------------------
-local worker_script =
-  Path.normalize(vim.fs.dirname(debug.getinfo(1, "S").source:sub(2)) .. "/cdb_worker.lua")
+local Worker = require("scoper.worker")
 
 function M._worker_cmd(job_path, result_path)
   local executable = require("scoper.companion").resolve(config().executable)
   if executable then return { executable, "worker", job_path, result_path } end
-  return { vim.v.progpath, "--clean", "--headless", "-l", worker_script, job_path, result_path }
+  return Worker.headless(job_path, result_path)
 end
-
-local WORKER_TIMEOUT_MS = 120000
 
 local warned_fallback = false
 function M.cancel_workers(user_request, except_context)
@@ -218,7 +216,7 @@ function M.cancel_workers(user_request, except_context)
     if not worker.cancelled and worker.context ~= except_context then
       worker.cancelled = true
       worker.user_request = user_request
-      if worker.process then pcall(worker.process.kill, worker.process, 9) end
+      Worker.stop(worker.process)
       cancelled = true
     end
   end
@@ -244,7 +242,7 @@ end
 -- or to a request that may run a synchronous fallback.
 local function run_in_background(job, callback, opts)
   local strict = opts and opts.no_sync == true or false
-  local timeout = WORKER_TIMEOUT_MS
+  local timeout = Worker.timeout
   if strict then timeout = math.min(timeout, (config().lsp or {}).prepare_timeout_ms or 5000) end
   for pending in pairs(live_workers) do
     if

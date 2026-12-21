@@ -159,6 +159,18 @@ local function exercise()
     local rows =
       vim.json.decode(table.concat(vim.fn.readfile(result.dir .. "/compile_commands.json")))
     assert(#rows == 1 and rows[1].arguments[2] == "-D" .. flag)
+    local diagnostic = "SCOPER_" .. flag:gsub("_BUILD$", "")
+    local id = ready(buf, diagnostic)
+    local report, failure
+    scoper.compile_info("source file.cpp", function(info, err)
+      report, failure = info, err
+    end)
+    assert(vim.wait(10000, function()
+      return report ~= nil or failure ~= nil
+    end))
+    assert(report and report.in_filtered and report.entries[1].defines[1] == flag)
+    assert(report.effective_database == result.dir .. "/compile_commands.json")
+    assert(ready(buf, diagnostic) == id)
     assert(ready(peer, "SCOPER_NATIVE") == other)
   end
   verify("DEBUG_BUILD")

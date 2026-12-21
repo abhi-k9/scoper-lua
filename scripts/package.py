@@ -16,7 +16,7 @@ from dependencies import LUVI, LUVI_VERSION, host, verify
 from ripgrep import VERSION as RIPGREP_VERSION, install as install_ripgrep
 
 EDITOR = (
-    "cdb_worker", "companion", "host", "init", "lsp", "mason", "panel",
+    "cdb_worker", "companion", "host", "init", "inspection_client", "inspection_view", "inspector", "worker", "lsp", "mason", "panel",
     "pickers", "pipeline", "platform", "state", "ui",
 )
 GUIDES = (

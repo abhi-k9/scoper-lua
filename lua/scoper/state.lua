@@ -1,9 +1,11 @@
 -- The editor owns one session and its notifications, dirty overlays and events.
+local resolved
 local state = require("scoper.session").new({
   notify = function(message, level)
     vim.notify(message, level)
   end,
   changed = function(data)
+    resolved = nil
     vim.api.nvim_exec_autocmds("User", { pattern = "ScoperChanged", modeline = false, data = data })
   end,
 })
@@ -48,6 +50,16 @@ function state._set_project_observer(observe)
       return operation(...)
     end or nil)
   end
+end
+
+-- Redraw must never trigger project observation, discovery or user resolvers.
+-- A resolution is a display hint only. Every operation resolves afresh.
+function state.note_selection(path)
+  resolved = path
+end
+
+function state.build_selection()
+  return state.database(), resolved
 end
 
 return editor

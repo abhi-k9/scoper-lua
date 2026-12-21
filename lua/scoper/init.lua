@@ -96,7 +96,15 @@ local function transition(fn, ...)
   return a, b
 end
 
+local function dispose_inspection()
+  local panel = package.loaded["scoper.inspection_view"]
+  if panel then panel.close() end
+  local client = package.loaded["scoper.inspection_client"]
+  if client then client.dispose() end
+end
+
 local function detach()
+  dispose_inspection()
   local previous = package.loaded["scoper.lsp"]
   if previous then
     if previous.dispose then
@@ -211,7 +219,8 @@ end
 
 -- Stop following the editor without throwing away the session or its overlays.
 function M.dispose()
-  if changing or not observed_cwd then return end
+  if changing then return end
+  if not observed_cwd then return dispose_inspection() end
   observed_cwd, automatic_cwd = nil, nil
   State()._set_project_observer(nil)
   pcall(vim.api.nvim_del_augroup_by_name, "scoper_dir")
@@ -299,6 +308,33 @@ end
 
 function M.snapshot()
   return State().snapshot()
+end
+
+-- Only cached values. Safe for statusline evaluation and before setup.
+function M.build_status()
+  local state = package.loaded["scoper.state"]
+  local saved, resolved
+  if state then
+    saved, resolved = state.build_selection()
+  end
+  local lsp = M.config.lsp or {}
+  local database = resolved or saved or (M.config.compilation_database or {}).path
+  local label
+  if type(database) == "string" then
+    local dir = database:gsub("[/\\]compile_commands%.json$", ""):gsub("[/\\]+$", "")
+    label = dir:match("[^/\\]+$")
+  end
+  return {
+    database = database,
+    label = label or "auto",
+    resolved = resolved,
+    mode = lsp.mode or "filtered",
+    manual = not lsp.mode and not lsp.clangd,
+  }
+end
+
+function M.compile_info(path, callback)
+  return require("scoper.inspector").request(path, callback)
 end
 
 function M.status_snapshot()

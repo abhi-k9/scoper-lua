@@ -17,6 +17,62 @@ phase run also showed variation, including a slower full-retention
 headless hash and a roughly flat 25% headless filter. The hash algorithm
 and object format are unchanged.
 
+## On-demand inspection
+
+Run this from the checkout in a disposable profile. The fixture writes
+synthetic projects and state under a temporary directory, checks match
+counts and worker reuse and prints raw JSON samples. Pass an older checkout
+as a second argument for the full-stream control alone.
+
+```sh
+nvim --headless --noplugin -u NONE -i NONE -l validation/inspection.lua 7
+nvim --headless --noplugin -u NONE -i NONE -l validation/inspection.lua 7 /path/to/base
+```
+
+Linux x86-64, Neovim 0.13.0, seven trials per size. Times in milliseconds
+are median / nearest-rank p95, so p95 here is the slowest observation.
+The first row uses `87a344c` and its existing validator and classifier to
+select one file in process. The base had no inspector. The next row repeats
+that control with the feature checkout. All other timings start at the Lua
+API call and end on delivery, including process launch when needed. Changes
+to files or project settings happen before timing. The OS page cache is
+warm. Cold means no prior inspection process or preparation index.
+
+| Operation | 100 | 8,000 | 25,000 | 60,000 |
+|---|---:|---:|---:|---:|
+| Full stream on base | 0.27 / 0.58 | 21.20 / 24.52 | 67.24 / 74.42 | 183.09 / 231.24 |
+| Full stream on feature | 0.37 / 0.63 | 22.05 / 24.09 | 65.77 / 101.72 | 161.88 / 167.41 |
+| First inspection | 14.59 / 17.59 | 36.61 / 42.17 | 94.45 / 110.90 | 230.86 / 273.08 |
+| New worker after preparation | 15.66 / 16.47 | 23.60 / 28.58 | 47.71 / 52.66 | 83.92 / 116.40 |
+| Repeat | 0.47 / 0.74 | 0.44 / 0.60 | 0.43 / 0.48 | 0.42 / 0.46 |
+| Different file | 0.43 / 0.67 | 0.37 / 0.67 | 0.35 / 0.57 | 0.34 / 0.44 |
+| Missing header | 0.31 / 0.54 | 0.33 / 0.59 | 0.28 / 0.30 | 0.27 / 0.31 |
+| Two records | 0.47 / 0.72 | 0.42 / 0.48 | 0.39 / 1.40 | 0.34 / 0.50 |
+| Scope edit | 0.45 / 1.04 | 0.40 / 0.61 | 0.46 / 0.90 | 0.40 / 0.46 |
+| Atomic replacement | 0.99 / 1.63 | 28.05 / 35.04 | 105.54 / 158.02 | 293.88 / 353.89 |
+| Switch build | 1.06 / 1.51 | 28.83 / 36.53 | 152.20 / 164.63 | 368.28 / 474.00 |
+| Return after eviction | 0.95 / 1.11 | 31.19 / 36.42 | 128.00 / 168.98 | 394.19 / 465.09 |
+| New project | 14.92 / 18.96 | 42.66 / 55.85 | 107.49 / 114.42 | 270.53 / 396.85 |
+
+The 8,000-entry cold range was 34.14–42.17 ms. Repeats ranged from
+0.33–0.60 ms. First inspection, reopening after preparation and changing
+projects each launched one worker. The intervening queries launched zero.
+The editor made 12 stat, lstat or realpath calls per ordinary request in
+this fixture, 8 with the explicit build override, 13 after preparation and
+11 in the fresh project. These counts exclude child I/O. Median Linux child
+RSS immediately after the first query was 10.1, 13.7, 21.5 and 35.6 MiB
+respectively, including the runtime and temporary allocations.
+
+Preparation normally creates a row index at 256 KiB, so the 100-entry
+database still streamed after preparation. Repeated scans at 8,000 entries
+cost about 21 ms before process startup. Keeping one generation of offsets
+in the worker makes different-file lookups cheap without indexing at
+startup. An initial 50,000-record cap made repeated 60,000-entry lookups
+take 230 ms. The worker now keeps at most 65,536 rows and 8 MiB of normalized
+key bytes. Beyond either bound it keeps just the latest target's ranges.
+Another target costs a fresh traversal. There is no persistent inspector
+index. These observations are local evidence, not CI timing thresholds.
+
 ## Cold requests, cache hits and clangd
 
 Each cell shows **pin → candidate**. Times are milliseconds. Memory is

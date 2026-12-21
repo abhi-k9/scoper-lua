@@ -2,7 +2,7 @@
 
 Scoper limits file searches, grep results and clangd compilation databases to named project scopes. The plugin and standalone executable share their matcher, project state, writer locks and compilation database preparation.
 
-In Neovim, run `:ScoperShow` to inspect the current file, edit the scope or select a build. Press `b` for compilation databases, `r` to refresh status, or `x` to cancel active preparation. See `:help scoper` for the command reference. For large workspaces, see the [paired measurements and reproducible fixtures](docs/scale.md).
+In Neovim, run `:ScoperShow` to inspect the current file, edit the scope or select a build. Press `i` for [recorded compilation commands](docs/neovim.md#inspect-compilation-commands), `b` for compilation databases, `r` to refresh status, or `x` to cancel active preparation. See `:help scoper` for the command reference. For large workspaces, see the [paired measurements and reproducible fixtures](docs/scale.md).
 
 ## Install
 
@@ -23,7 +23,7 @@ sha256sum --ignore-missing --check SHA256SUMS
 On macOS, use `shasum -a 256 <archive>`. In PowerShell, use `Get-FileHash <archive> -Algorithm SHA256`. To uninstall, remove the unpacked directory and its PATH entry. To roll back, point PATH and the editor at the previous installation. Project state persists separately. Follow the [state migration procedure](docs/interface.md#state-migration) if a storage cutover also needs to be reversed.
 
 This guide describes the checkout. The v0.2.1 archives predate the help file,
-`:ScoperExplain`, `scope explain`, `doctor` and the v2 worker. Check
+`:ScoperExplain`, `scope explain`, `doctor` and the v2 worker. Compilation inspection also requires a newer checkout. Check
 `scoper version --json` for capabilities. To use the full set together,
 [build from this checkout](#build-and-test) and load its plugin.
 
@@ -68,7 +68,14 @@ Fresh 0.5.9 users can copy `adapters/fresh/scoper.ts` to the `plugins/` director
 | Explain a file decision | `:ScoperExplain src/main.cpp` | `scoper scope explain src/main.cpp` |
 | Find files | `:ScoperFind` | `scoper files` |
 | Search file contents | `:ScoperGrep viewport` | `scoper grep -e viewport` |
+| Inspect compilation flags | `:ScoperCompileInfo` | `scoper compile-info src/main.cpp` |
 | Select a build | `:ScoperDatabase build/debug` | `scoper database select build/debug` |
+
+Use `:ScoperCompileInfo src/main.cpp` to inspect another file. Cycle through
+duplicate entries with `]c` and `[c`. A header can have zero exact entries
+even if clangd infers a command. The view separates recorded flags from
+scope decisions. Treat both the view and [CLI output](docs/interface.md#inspect-a-compilation-command)
+as sensitive. Neither runs the recorded command.
 
 ## Build and test
 
@@ -120,6 +127,7 @@ Neovim loads the shared modules from `lua/scoper/`. The standalone CLI runs thos
 | If you’re changing… | Follow this path |
 |---|---|
 | Database selection and caching | [`preparation.plan`](lua/scoper/preparation.lua) checks for a usable result or builds a job. In Neovim the [pipeline](lua/scoper/pipeline.lua) runs the job, checks for stale replies and reports worker status. The [clangd adapter](lua/scoper/lsp.lua) manages the client. |
+| Command inspection | [Exact lookup](lua/scoper/inspection.lua) reads matching records and [compiler hints](lua/scoper/compiler.lua) interpret them. See [worker ownership](docs/architecture.md#command-inspection). |
 | Cold database preparation | [`cdb.run`](lua/scoper/cdb.lua) builds a matcher for filtered jobs and publishes the result. [`records.encode_file`](lua/scoper/records.lua) validates each record before scope matching and preserves the order of retained commands. |
 | Bulk file or grep results | Start with the output format in `cli/command.lua`. The search runner applies the scope to ripgrep’s output. It tries the compact-event parser for common grep records and uses the general decoder when the layout differs. [Command](cli/command.lua) · [Search runner](cli/search.lua) · [Event parser](cli/rg_json.lua) |
 | Large IDs in saved state | Both hosts read and write state through `state_json.lua`. The codec keeps the original digits for large numbers, and migration compares the encoded documents. The workflow test edits a 33-digit ID’s surrounding state through both hosts and checks the ID on disk. [State codec](lua/scoper/state_json.lua) · [Migration](lua/scoper/migration.lua) · [Regression test](validation/workflows.py) |

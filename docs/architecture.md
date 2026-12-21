@@ -37,7 +37,46 @@ test compares both manifests to Git. An offline rebuild uses the same list
 without needing a Git checkout. Start a fresh editor for plugin changes
 and rebuild the executable after changing code it contains.
 
-### A scope change### A scope change
+### Command inspection
+
+[Inspection](../lua/scoper/inspection.lua) takes an already resolved source.
+The [editor adapter](../lua/scoper/inspector.lua) uses the pipeline's selection
+and context key. The CLI uses its read-only project session. Both consult
+`preparation.plan` with `stale_ok` and discard any cold job. Neither publishes
+output, rewrites state, calls clangd or changes the preparation queue.
+
+1. The reader checks the source stamp. It visits a compatible, checksummed
+   [row index](../lua/scoper/row_index.lua) or streams through the existing
+   validator. A failed visit discards all partial ranges. `cdb.classifier`
+   resolves each filename against its recorded directory and project.
+2. It reads exact byte slices in source order, checks each target again and
+   passes the matching records to [compiler.lua](../lua/scoper/compiler.lua).
+   Only the brief interactive worker keeps a bounded map of paths to offsets.
+   A different build or source generation replaces it. Scope changes can
+   reuse offsets because the decision is computed separately on delivery.
+   A one-shot CLI retains only this query's ranges.
+3. The [client](../lua/scoper/inspection_client.lua) queues requests on one
+   headless child, coalesces identical reads and validates each listener
+   separately through the adapter. It uses the shared worker launcher and
+   literal module loader. Preparation's one-shot file protocol would place
+   command details on disk. Inspection instead sends one JSON line each way
+   over private pipes. Only one query is in flight per child. Process identity
+   rejects late exits and replies. The worker exits after ten idle seconds,
+   on project teardown or on editor exit. The standalone companion remains
+   optional and needs no new worker protocol.
+4. Recheck the configured selection, scope revision and file generation
+   before delivery. For an intact current object all exact matches share
+   the same filter key. This lets Scoper derive membership without scanning
+   the filtered copy. No statement is made about a running server's choice.
+   The [view](../lua/scoper/inspection_view.lua) owns its cancellation
+   handle, stamp timer and autocmd group. [Shared text formatting](../lua/scoper/inspection_text.lua)
+   escapes control bytes for both hosts. Statusline consumers only see
+   cached build metadata.
+
+See [inspection measurements](cdb-performance.md#on-demand-inspection)
+for limits, latency and the reason to retain offsets only on demand.
+
+### A scope change
 
 [`state.lua`](../lua/scoper/state.lua) creates the editor’s instance of
 [`session.lua`](../lua/scoper/session.lua). A CLI invocation opens a separate

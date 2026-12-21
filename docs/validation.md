@@ -11,6 +11,7 @@ and validation scripts.
 | What changed | What to run | What to check |
 |---|---|---|
 | Path matching and scope queries | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/scope_query_spec.lua` | Overlapping roots, excludes and missing paths preserve the expected membership. |
+| Compilation inspection | `make test` plus [inspection benchmarks](cdb-performance.md#on-demand-inspection) | Check `inspection_spec.lua` for portable records, `inspector_spec.lua` for actual children, cancellation and UI lifetimes, and `workflows.py` for the CLI. The live clangd check verifies flags and stable client IDs during inspection. |
 | Database records and cache hits | `nvim --headless --noplugin -u NONE -l tests/run.lua tests/lsp_spec.lua` | Relative files use the command directory. Invalid records preserve prior output. A warm hit retains the previous worker status. |
 | Worker publication | `python validation/baseline.py . --candidate --strict --units 128 --runs 3 --pairs 3` | The three cold runs produce one digest. All six concurrent writers succeed. The fixture verifies retained rows and source hashes. |
 | CLI, search and shared state | `python validation/workflows.py ./scoper` | Check long and unterminated grep lines, saved scopes with extension fields, config export, migration conflicts, missing targets and concurrent database writes. |

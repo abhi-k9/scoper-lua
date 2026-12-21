@@ -9,11 +9,22 @@ local M = {}
 -- different includes/excludes under the same name; their clangd clients
 -- must never watch a shared file that either instance can overwrite.
 -- ---------------------------------------------------------------------------
+local function project_dir(root, cache)
+  return Path.normalize(cache .. "/" .. Util.cwd_hash(Path.key(root)))
+end
+
+local function index_path(project, cc)
+  return project .. "/.rows-" .. Host.sha256(cc):sub(1, 32)
+end
+
+function M.index_path(root, cache, cc)
+  return index_path(project_dir(root, cache), cc)
+end
+
 local function cache_dir(state, cache, fingerprint)
   -- Same identity as store.lua's state path: util.cwd_hash of Path.key(root)
   -- (case-insensitive on Windows), so the state file and this cache
   -- always agree on which project they belong to.
-  local hash = Util.cwd_hash(Path.key(state.root()))
   -- Preserve readable cache paths for ordinary names. Legacy logical names
   -- such as CON or frontend. must remain loadable, but Windows rejects those
   -- components (including device names with extensions); long names also
@@ -33,7 +44,7 @@ local function cache_dir(state, cache, fingerprint)
   then
     scope = "scope-" .. Host.sha256(name):sub(1, 32)
   end
-  local project = Path.normalize(cache .. "/" .. hash)
+  local project = project_dir(state.root(), cache)
   return project .. "/" .. scope .. "/" .. fingerprint:sub(1, 32), project
 end
 
@@ -174,7 +185,7 @@ function M.plan(state, cache, mode, selection, context_key, opts)
       scope = Host.copy({ include = scope.include, exclude = scope.exclude }),
       out_dir = out_dir,
       -- Different scopes share only validated source locations, never outputs.
-      index_path = project_cache .. "/.rows-" .. Host.sha256(cc):sub(1, 32),
+      index_path = index_path(project_cache, cc),
       -- The inputs that produced the output (see the cache block above).
       meta = {
         src = cc,
