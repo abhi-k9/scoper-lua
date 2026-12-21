@@ -259,7 +259,11 @@ describe("editor compilation inspection", function()
     wait_for(function()
       return lines():find("No exact entry", 1, true) ~= nil
     end)
+    -- 0.12.0 can leave the last ordinary buffer untouched when deletion
+    -- runs from a float. Delete from the source and verify it really went.
+    api.nvim_set_current_win(win)
     api.nvim_buf_delete(source, { force = true })
+    assert.is_false(api.nvim_buf_is_valid(source))
     wait_for(function()
       return #api.nvim_tabpage_list_wins(0) == 1
     end)
