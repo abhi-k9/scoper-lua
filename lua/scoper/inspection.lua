@@ -168,6 +168,8 @@ function M.report(job, result, state, cache, mode)
     mode = mode,
     decision = decision,
     database = job.cc,
+    source_stamp = job.meta.source,
+    effective_stamp = plan and not plan.stale and plan.out_stamp or nil,
     lookup = result.lookup,
     preparation = plan and plan.reason or "pending",
     entries = result.entries,

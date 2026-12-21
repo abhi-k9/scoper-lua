@@ -34,13 +34,16 @@ function M.show(scoper, snapshot, valid)
     "Active scope:  " .. snapshot.scope .. (snapshot.enabled and "  [on]" or "  [off]"),
     "Project: " .. snapshot.root,
     "s switch   a add   d remove   e exclude   t toggle",
-    "b build    r refresh   f find   g grep   q close",
+    "b build    i compile info   r refresh   f find   g grep   q close",
     "",
   }
   local function add(text)
     lines[#lines + 1] = text
   end
   local actions = {
+    i = function()
+      require("scoper.inspection_view").open()
+    end,
     s = scoper.use,
     a = scoper.add,
     d = scoper.remove,

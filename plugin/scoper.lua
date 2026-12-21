@@ -111,6 +111,18 @@ end, {
   desc = "Explain scope membership for a path or the current buffer",
 })
 
+cmd("ScoperCompileInfo", function(args)
+  -- Only unescape spaces. Filename expansion could evaluate backticks.
+  local path = args.args ~= "" and args.args:gsub("\\ ", " ") or nil
+  require("scoper.inspection_view").open(path)
+end, {
+  nargs = "?",
+  complete = function(lead)
+    return require("scoper.ui").complete_path(lead, "file")
+  end,
+  desc = "Inspect recorded compilation commands for a source file",
+})
+
 cmd("ScoperShow", function()
   require("scoper").show()
 end, { desc = "Show active scope's includes and excludes" })

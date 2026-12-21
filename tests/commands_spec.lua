@@ -14,6 +14,7 @@ local COMMANDS = {
   "ScoperClear",
   "ScoperShow",
   "ScoperExplain",
+  "ScoperCompileInfo",
   "ScoperNew",
   "ScoperUse",
   "ScoperDelete",
