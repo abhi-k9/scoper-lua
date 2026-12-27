@@ -302,7 +302,20 @@ local function our_clients(include_stopping)
     if not include_stopping and c:is_stopped() then return false end
     local server = directory(c.root_dir)
     local original = launched[c.rpc]
-    return (original == nil or original == server) and owns(project, server)
+    if original ~= nil and original ~= server then return false end
+    if contains(project, server) then return true end
+    -- A shared ancestor can also serve a sibling folder. Only restart
+    -- it when one of its actual buffers belongs to this project.
+    if contains(server, project) then
+      for buf in pairs(c.attached_buffers or {}) do
+        if
+          vim.api.nvim_buf_is_valid(buf) and project_buffer(project, vim.api.nvim_buf_get_name(buf))
+        then
+          return true
+        end
+      end
+    end
+    return false
   end, vim.lsp.get_clients({ name = "clangd" }))
 end
 

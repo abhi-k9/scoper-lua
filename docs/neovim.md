@@ -554,7 +554,8 @@ An explicit disabled mode is stricter than that legacy boolean.
 Scoper compares existing project and clangd directories on disk. Windows
 short names, expanded names, junctions and directory symlinks can all lead
 to the same client. A server marker can sit above or below the working
-directory within a checkout. A nested `.git` directory or worktree file
+directory within a checkout. A client rooted above the project needs an
+attached project buffer for reload. A nested `.git` directory or worktree file
 separates projects. Including a generated file elsewhere does not grant
 control of its server.
 

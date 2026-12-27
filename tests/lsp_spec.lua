@@ -1025,6 +1025,20 @@ describe("scoper.lsp restart", function()
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 
+  it("requires an attached project buffer before restarting a shared ancestor", function()
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, p.root .. "/src/new.cpp")
+    State.initialize(p.root .. "/src")
+    local mine = fake_client(p.root, { [buf] = "cpp" })
+    local other = fake_client(p.root)
+    lsp.reload_clangd()
+    exit(mine)
+    settle()
+    vim.api.nvim_buf_delete(buf, { force = true })
+    assert.equals(1, mine.stop_calls)
+    assert.is_nil(other.stopped_with)
+  end)
+
   it("leaves rootless clients and linked external checkouts running", function()
     local other = p.data .. "/elsewhere"
     local link = p.root .. "/linked"
