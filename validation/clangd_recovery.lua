@@ -121,7 +121,23 @@ assert(stalled.clients[1].stopping and stalled.clients[1].phase == "exit sent")
 assert(not stalled.clients[1].exited and stalled.clients[1].registered)
 assert(not stalled.polling)
 assert(not exits[first.id] and vim.lsp.get_client_by_id(first.id))
+-- Hold an automatic database refresh open across exit and deregistration.
+-- Delivering it must recover the original targets even with no clients left.
+local prepare, deliver = lsp._filter_async
+lsp._filter_async = function(callback, opts)
+  deliver = function()
+    prepare(callback, opts)
+  end
+end
+lsp.reload_clangd({ auto = true })
+lsp._filter_async = prepare
+assert(lsp._reloading and deliver)
 vim.fn.delete(marker("hold"))
+wait("exit during preparation", function()
+  local restart = lsp.status().restart
+  return exits[first.id] and not vim.lsp.get_client_by_id(first.id) and not restart.polling
+end)
+deliver()
 local second = ready(a, first.id)
 assert(ready(c).id == second.id and not vim.api.nvim_buf_is_valid(b))
 assert(exits[first.id] == 0 and #logs() == 2)

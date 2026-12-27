@@ -70,19 +70,23 @@ function M.poll(interval, budget, check, finish)
     timer:close()
     timer = nil
   end
-  timer:start(
-    interval,
-    interval,
-    vim.schedule_wrap(function()
-      if not timer then return end
-      if vim.v.exiting ~= vim.NIL then return cancel() end
-      local elapsed = math.floor((vim.uv.hrtime() - start) / 1e6)
-      local ok, over = pcall(check, elapsed >= budget, elapsed)
-      if not timer or (ok and not over and elapsed < budget) then return end
-      cancel()
-      finish(not ok and over or nil)
-    end)
-  )
+  -- Rearm only after the editor has processed this tick. A repeating uv
+  -- timer can queue many checks while only fast events are being serviced.
+  local tick
+  tick = vim.schedule_wrap(function()
+    if not timer then return end
+    if vim.v.exiting ~= vim.NIL then return cancel() end
+    local elapsed = math.floor((vim.uv.hrtime() - start) / 1e6)
+    local ok, over = pcall(check, elapsed >= budget, elapsed)
+    if not timer then return end -- The check can dispose or replace its owner.
+    if ok and not over and elapsed < budget then
+      timer:start(math.min(interval, budget - elapsed), 0, tick)
+      return
+    end
+    cancel()
+    finish(not ok and over or nil)
+  end)
+  timer:start(math.min(interval, budget), 0, tick)
   return cancel
 end
 
