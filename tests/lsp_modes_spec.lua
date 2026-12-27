@@ -654,6 +654,44 @@ describe("Scoper compilation integration policy", function()
     vim.fn.delete(other, "rf")
   end)
 
+  it("never replays a forced reload into another project's live client", function()
+    mode("selected")
+    local other = Path.normalize(vim.fn.tempname())
+    vim.fn.mkdir(other, "p")
+    local stopped = {}
+    local function client(id, dir)
+      return {
+        id = id,
+        root_dir = dir,
+        attached_buffers = {},
+        is_stopped = function()
+          return stopped[id] == true
+        end,
+        stop = function()
+          stopped[id] = true
+        end,
+      }
+    end
+    local old, peer = client(61, root), client(62, other)
+    vim.lsp.get_clients = function()
+      return { old, peer }
+    end
+    vim.lsp.get_client_by_id = function(id)
+      return id == old.id and old or peer
+    end
+    LSP.reload_clangd()
+    LSP.reload_clangd()
+    assert.is_true(stopped[61])
+    vim.fn.chdir(other)
+    assert.is_true(vim.wait(1000, function()
+      return not LSP._reloading
+    end, 5))
+    assert.is_nil(stopped[62])
+    assert.is_nil(LSP.status().restart)
+    vim.fn.chdir(root)
+    vim.fn.delete(other, "rf")
+  end)
+
   it("recovers stopped buffers after reconfiguring the same managed project", function()
     mode("selected")
     local buf = vim.api.nvim_create_buf(true, false)

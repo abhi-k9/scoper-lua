@@ -91,6 +91,16 @@ Build selection                                               *scoper-build*
     modes skip managed reloads. Check :checkhealth vim.lsp for the client
     root. Short names, junctions and symlinks can identify the same server.
     Missing roots and nested Git checkouts do not grant ownership.
+
+    A stalled restart shows the affected client ID in :ScoperShow. Press
+    r to refresh. An exit notification can precede process termination.
+    A delayed managed exit can resume attachment once. Save edits and
+    check :checkhealth vim.lsp before retrying after exit. Never signal
+    a process using a client ID. Inspect the last attempt in Neovim.
+>
+    :lua vim.print(require("scoper.lsp").status().restart)
+<
+    Example setup for filtered startup
 >
     require('scoper').setup({
       executable = false,

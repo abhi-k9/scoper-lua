@@ -16,11 +16,11 @@ from dependencies import LUVI, LUVI_VERSION, host, verify
 from ripgrep import VERSION as RIPGREP_VERSION, install as install_ripgrep
 
 EDITOR = (
-    "cdb_worker", "companion", "host", "init", "inspection_client", "inspection_view", "inspector", "worker", "lsp", "mason", "panel",
+    "cdb_worker", "clangd", "companion", "host", "init", "inspection_client", "inspection_view", "inspector", "worker", "lsp", "mason", "panel",
     "pickers", "pipeline", "platform", "state", "ui",
 )
 GUIDES = (
-    "architecture", "cdb-performance", "interface", "neovim",
+    "architecture", "cdb-performance", "clangd-shutdown", "interface", "neovim",
     "scale", "validation",
 )
 SOURCE = (

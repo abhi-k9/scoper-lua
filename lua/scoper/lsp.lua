@@ -3,7 +3,9 @@ local State = require("scoper.state")
 local Path = require("scoper.path")
 local Pipeline = require("scoper.pipeline")
 local Cdb = require("scoper.cdb")
+local Clangd = require("scoper.clangd")
 local M = {}
+local restart_state, late_exit
 
 -- Keep the existing clangd entry points. The pipeline owns worker state and
 -- reports it through status(), even when no clangd client has started.
@@ -226,11 +228,26 @@ local function spawn(dispatchers, config)
   -- 0.12 releases inherit the editor's cwd unless cmd_cwd is explicit.
   local cwd = config.cmd_cwd
   if not cwd and vim.fn.has("nvim-0.12.7") == 1 then cwd = config.root_dir end
-  local rpc = vim.lsp.rpc.start(cmd, dispatchers, {
+  -- Use the launch directory even if the logical root has since been
+  -- retargeted. An unrelated, missing root must never be a wildcard.
+  if server then
+    for _, client in ipairs(Clangd.clients()) do
+      local original = launched[client.rpc]
+      if
+        client:is_stopped()
+        and (original == server or original == nil and directory(client.root_dir) == server)
+      then
+        -- 0.12 needs an error to abort before registration. 0.13 accepts nil.
+        if vim.fn.has("nvim-0.13") == 1 then return nil end
+        error(("Scoper LSP: clangd #%d still exiting, launch deferred"):format(client.id))
+      end
+    end
+  end
+  local rpc = Clangd.start(cmd, dispatchers, {
     cwd = cwd,
     env = config.cmd_env,
     detached = config.detached,
-  })
+  }, late_exit)
   if rpc then launched[rpc] = server or false end
   return rpc
 end
@@ -316,7 +333,7 @@ local function our_clients(include_stopping)
       end
     end
     return false
-  end, vim.lsp.get_clients({ name = "clangd" }))
+  end, Clangd.clients())
 end
 
 -- C-family buffers to start clangd in again: the ones the stopped clients
@@ -329,10 +346,13 @@ local function reattach_targets(stopped_bufs)
     if
       vim.api.nvim_buf_is_loaded(buf)
       and C_FAMILY[vim.bo[buf].filetype]
-      and #vim.lsp.get_clients({ name = "clangd", bufnr = buf }) == 0
+      and vim.bo[buf].buftype == ""
+      and #Clangd.clients(buf) == 0
     then
       local name = vim.api.nvim_buf_get_name(buf)
-      if stopped_bufs[buf] == name or project_buffer(project, name) then table.insert(out, buf) end
+      if stopped_bufs[buf] == name or (not stopped_bufs[buf] and project_buffer(project, name)) then
+        table.insert(out, buf)
+      end
     end
   end
   return out
@@ -350,7 +370,16 @@ end
 -- what is purely an LSP re-attach. The group is shared across servers.
 -- Check clangd itself before asking Neovim to attach it to these buffers.
 -- ---------------------------------------------------------------------------
+local function valid_target(target)
+  local buf = target.buf
+  return vim.api.nvim_buf_is_loaded(buf)
+    and vim.api.nvim_buf_get_name(buf) == target.name
+    and vim.bo[buf].buftype == ""
+    and C_FAMILY[vim.bo[buf].filetype]
+end
+
 function M._reattach(bufs)
+  local root = State.project_key()
   local targets = {}
   for _, buf in ipairs(bufs or vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and C_FAMILY[vim.bo[buf].filetype] then
@@ -366,13 +395,10 @@ function M._reattach(bufs)
     return
   end
   for _, target in ipairs(targets) do
-    -- An earlier FileType callback can delete, rename or repurpose a later buffer.
+    -- An earlier FileType callback can switch projects or repurpose a later buffer.
+    if root ~= State.project_key() or vim.v.exiting ~= vim.NIL then return end
     local buf = target.buf
-    if
-      vim.api.nvim_buf_is_loaded(buf)
-      and vim.api.nvim_buf_get_name(buf) == target.name
-      and C_FAMILY[vim.bo[buf].filetype]
-    then
+    if valid_target(target) and #Clangd.clients(buf) == 0 then
       vim.api.nvim_exec_autocmds("FileType", {
         group = "nvim.lsp.enable",
         buffer = buf,
@@ -380,6 +406,7 @@ function M._reattach(bufs)
       })
     end
   end
+  return targets
 end
 
 -- ---------------------------------------------------------------------------
@@ -400,7 +427,8 @@ end
 -- ---------------------------------------------------------------------------
 local managed_generation = 0
 local function stale_reload(opts)
-  return opts._managed_generation ~= managed_generation
+  return vim.v.exiting ~= vim.NIL
+    or opts._managed_generation ~= managed_generation
     or opts.auto and opts._generation ~= (M._auto_generation or 0)
 end
 
@@ -425,13 +453,15 @@ function M.reload_clangd(opts)
   opts._managed_generation = opts._managed_generation or managed_generation
   if opts.auto then opts._generation = opts._generation or (M._auto_generation or 0) end
   if stale_reload(opts) or (opts._root and opts._root ~= State.project_key()) then return end
-  -- Re-entrancy guard + pending flag. The reload below is ASYNCHRONOUS
-  -- (a libuv timer polls for the old clients to exit instead of
-  -- blocking), so a ScoperChanged debounce can absolutely fire while a
-  -- reload is mid-flight. Dropping that call would lose the LAST update
-  -- (clangd stuck on a stale scope), so a reload requested during a
-  -- reload is remembered and replayed exactly once when the in-flight one
-  -- finishes.
+  -- Requests during preparation share the guard. Once shutdown starts,
+  -- the pending refresh is folded into reattachment, never a second stop.
+  if
+    restart_state
+    and restart_state.root == State.project_key()
+    and restart_state.state == "waiting_for_database"
+  then
+    opts._resume = restart_state
+  end
   if M._reloading then
     queue_reload(opts)
     return
@@ -463,12 +493,65 @@ function M._finish_reload()
   end
 end
 
-local function notify_result(info, restarted)
-  vim.notify(
-    "Scoper LSP: "
-      .. info
-      .. (restarted > 0 and (" — restarted %d clangd client(s)"):format(restarted) or "")
-  )
+local function clear_restart()
+  if restart_state and restart_state.cancel then restart_state.cancel() end
+  restart_state = nil
+end
+
+local function reattach(state, info)
+  state.state = "attaching"
+  local targets = M._reattach(reattach_targets(state.buffers))
+  if restart_state ~= state then return end
+  if not targets or #targets == 0 then
+    state.state = "idle"
+    vim.notify("Scoper LSP: " .. info)
+    return
+  end
+  -- FileType can defer root resolution, and initialize can fail. Only
+  -- count live initialized clients on surviving, unchanged buffers.
+  local t = state.timing
+  local function check(expired)
+    if state.root ~= State.project_key() then return true end
+    local missing, ids = {}, {}
+    for _, target in ipairs(targets) do
+      if valid_target(target) then
+        local attached = false
+        for _, client in ipairs(vim.lsp.get_clients({ name = "clangd", bufnr = target.buf })) do
+          if not client:is_stopped() then
+            Clangd.track(client)
+            ids[client.id], attached = true, true
+          end
+        end
+        if not attached then missing[#missing + 1] = target.buf end
+      end
+    end
+    if #missing > 0 and not expired then return false end
+    state.attached = vim.tbl_keys(ids)
+    if #missing > 0 then
+      state.state = "unattached"
+      vim.notify(
+        "Scoper LSP: no initialized clangd for buffer(s) "
+          .. table.concat(missing, ", ")
+          .. ". Check :checkhealth vim.lsp and retry with :ScoperLspReload.",
+        vim.log.levels.WARN
+      )
+    elseif next(ids) then
+      state.state = "attached"
+      vim.notify(
+        "Scoper LSP: " .. info .. " — attached clangd #" .. table.concat(state.attached, ", #")
+      )
+    else
+      state.state = "idle"
+    end
+    return true
+  end
+  state.cancel = Clangd.poll(t.poll, t.kill, check, function(err)
+    state.cancel = nil
+    if err then
+      state.state = "unattached"
+      vim.notify("Scoper LSP: attachment check failed: " .. tostring(err), vim.log.levels.ERROR)
+    end
+  end)
 end
 
 local restart
@@ -498,8 +581,7 @@ end
 -- The actual reload logic: filter in the background, then restart. `done`
 -- MUST be called exactly once on every path — it clears the re-entrancy
 -- guard (and replays a queued reload), so the guard also covers the filter.
--- A result that lands after `:cd` loaded another project belongs to the
--- old one: it is dropped and the reload replayed for the new project.
+-- A project switch discards the old request, including manual attempts.
 function M._start_reload(done, opts)
   local root = State.project_key()
   local project = directory(State.root())
@@ -520,26 +602,42 @@ function M._start_reload(done, opts)
         current, resolved = Pipeline.context_key()
       end
       if obsolete or current ~= context then
+        if opts._retried then
+          vim.notify(
+            "Scoper LSP: selection keeps changing. Retry :ScoperLspReload.",
+            vim.log.levels.WARN
+          )
+          return done()
+        end
         queue_reload(opts)
+        M._pending._retried = true
         return done()
       end
-      -- Generators sometimes truncate before writing. Keep working clients
-      -- attached while the watcher waits for the next complete generation.
-      -- A replay after stopping clients must still finish its reattachment.
-      if opts.auto and not opts._resume and reason == "invalid_database" and #our_clients() > 0 then
+      -- A generator may truncate the source while a stop is pending.
+      -- Hold the targets without a timer until a fresh generation arrives.
+      if reason == "invalid_database" and (opts._resume or #our_clients() > 0) then
+        local action = "Keeping clangd running."
+        if opts._resume then
+          restart_state = opts._resume
+          restart_state.state = "waiting_for_database"
+          action = "Reattachment paused."
+        end
         vim.notify(
           "Scoper LSP: "
             .. info
-            .. ". Keeping clangd running. Regenerate the database or retry with :ScoperLspReload.",
+            .. ". "
+            .. action
+            .. " Regenerate the database and retry with :ScoperLspReload.",
           vim.log.levels.WARN
         )
         return done()
       end
-      restart(done, opts, current, cmd_from(dir, info, changed, nil, resolved))
+      restart(done, opts, current, resolved, cmd_from(dir, info, changed, nil, resolved))
     end)
     if not ok then
       -- A failed apply or stop may have left clients on the old command.
       -- The next automatic request must retry even if the database is unchanged.
+      if restart_state then restart_state.state = "failed" end
       M._applied_cmd, M._pending = nil, false
       done()
       vim.notify("Scoper LSP: reload failed: " .. tostring(err), vim.log.levels.ERROR)
@@ -553,132 +651,183 @@ local function command_key(cmd)
   return State.project_key() .. "\0" .. table.concat(cmd, "\0")
 end
 
--- `cmd` is guaranteed non-nil; `info` describes whether we filtered (and
--- by how much) or whether we restored the baseline cmd.
-function restart(done, opts, context, cmd, info, changed)
-  local key = command_key(cmd)
-  local root = State.project_key()
-  local resume = opts._resume and opts._resume.root == root and opts._resume.buffers
-  local project = directory(State.root())
+-- A timed-out managed process can still exit. Remember one passive
+-- continuation for this project, with no running timer or extra stop.
+-- Recheck deregistration before applying the current database.
+late_exit = function(record)
+  local state = restart_state
+  if not state or vim.v.exiting ~= vim.NIL then return end
+  if state.state == "attached" and record.id and vim.tbl_contains(state.attached, record.id) then
+    state.state = "exited"
+    return
+  end
+  if state.state ~= "stalled" then return end
+  local matched = false
+  for _, old in ipairs(state.clients) do
+    if old == record then matched = true end
+    if old.exited == false then return end
+  end
+  if
+    not matched
+    or state.root ~= State.project_key()
+    or directory(State.root()) ~= state.project
+  then
+    return
+  end
+  state.state = "exiting"
+  local function check(expired)
+    if #Clangd.remaining(state.clients) > 0 then
+      if expired then state.state = "stalled" end
+      return false
+    end
+    state.state = "exited"
+    if M._reloading or state.root ~= State.project_key() then return true end
+    -- A FileType event may already have started a new client between
+    -- deregistration and this poll. Restore missing buffers without stopping it.
+    if #our_clients(true) == 0 then
+      M.reload_clangd({ auto = true, _resume = state })
+    elseif #our_clients() > 0 then
+      reattach(state, "clangd already running")
+    end
+    return true
+  end
+  state.cancel = Clangd.poll(state.timing.poll, state.timing.kill, check, function(err)
+    if state.state ~= "attaching" then state.cancel = nil end
+    if err then vim.notify("Scoper LSP: " .. tostring(err), vim.log.levels.ERROR) end
+  end)
+end
+
+function restart(done, opts, context, selection, cmd, info, changed)
+  local key, root = command_key(cmd), State.project_key()
+  local resume = opts._resume and opts._resume.root == root and opts._resume
   local clients = our_clients(true)
   local stopping = false
   for _, client in ipairs(clients) do
     stopping = stopping or client:is_stopped()
   end
-  if opts.auto and not stopping and not changed and key == M._applied_cmd and #clients > 0 then
-    if resume then M._reattach(reattach_targets(resume)) end
-    done()
-    return
+  local attaching = restart_state and restart_state.state == "attaching"
+  if
+    (opts.auto or attaching or resume)
+    and not stopping
+    and not changed
+    and key == M._applied_cmd
+    and #clients > 0
+  then
+    if resume then
+      clear_restart()
+      restart_state = resume
+      resume.timing = restart_timing()
+      reattach(resume, info)
+    end
+    return done()
   end
   local t = restart_timing()
-  M._applied_cmd = key
   M._apply(cmd)
-
+  M._applied_cmd = key
+  clear_restart()
+  local state = {
+    root = root,
+    project = directory(State.root()),
+    state = "stopping",
+    timing = t,
+    clients = #clients == 0 and resume and resume.clients or {},
+    buffers = resume and resume.buffers or {},
+  }
   if #clients == 0 then
-    -- Nothing to restart. An automatic reload stops here, quietly: with
-    -- the integration on globally, most projects have no clangd at all.
-    -- A same-project recovery is the exception: we stopped its previous client.
     if not opts.auto or resume then
-      M._reattach(reattach_targets(resume or {}))
-      notify_result(info, 0)
+      restart_state = state
+      reattach(state, info)
     end
-    done()
-    return
+    return done()
   end
 
-  -- Only these ids are waited for: a clangd started meanwhile already has
-  -- the new cmd and must be left running.
-  local ids, stopped_bufs = {}, vim.tbl_extend("force", {}, resume or {})
+  local source = selection and selection.path
+  local stamp = source and Cdb.stamp(source)
+  restart_state = state
   for _, client in ipairs(clients) do
-    table.insert(ids, client.id)
+    state.clients[#state.clients + 1] = Clangd.track(client)
     for buf in pairs(client.attached_buffers or {}) do
-      if vim.api.nvim_buf_is_valid(buf) then stopped_bufs[buf] = vim.api.nvim_buf_get_name(buf) end
+      if vim.api.nvim_buf_is_valid(buf) then state.buffers[buf] = vim.api.nvim_buf_get_name(buf) end
     end
-    -- is_stopped() also means "stopping" on Neovim 0.12. A retry must
-    -- still wait for that client, without restarting its shutdown timer.
+    -- Repeating stop() can escalate immediately, even with a timeout.
     if not client:is_stopped() then client:stop(t.grace) end
   end
 
-  -- Returns true once the restart is over (re-attached, or given up).
-  local started = vim.uv.hrtime()
-  local function tick()
-    local same_root = State.project_key() == root
-    if stale_reload(opts) then
+  local function refresh(target)
+    queue_reload({
+      auto = true,
+      _managed_generation = managed_generation,
+      _generation = M._auto_generation,
+      _resume = target,
+    })
+  end
+  local function tick(expired, elapsed)
+    if State.project_key() ~= root then
+      -- Do not carry a forced restart across :cd. A new managed project
+      -- with unattached buffers can still need its own initial preparation.
       if
-        same_root
-        and opts._managed_generation == managed_generation
+        not opts.auto
+        and not M._pending
+        and automatic_enabled(Pipeline.mode())
+        and #our_clients(true) == 0
+      then
+        refresh({ root = State.project_key(), buffers = {} })
+      end
+      if restart_state == state then restart_state = nil end
+      return true
+    end
+    if stale_reload(opts) then
+      if restart_state == state then restart_state = nil end
+      if
+        opts._managed_generation == managed_generation
         and vim.fn.exists("#scoper_lsp_auto#User") == 1
       then
-        -- A new automatic configuration still needs to reattach the buffers
-        -- whose old client this reload stopped.
-        queue_reload({
-          auto = true,
-          _managed_generation = managed_generation,
-          _generation = M._auto_generation,
-          _resume = { root = root, buffers = stopped_bufs },
-        })
+        refresh(state)
       end
       return true
     end
-    local waited = math.floor((vim.uv.hrtime() - started) / 1e6)
-    local remaining = 0
-    for _, id in ipairs(ids) do
-      if vim.lsp.get_client_by_id(id) then remaining = remaining + 1 end
-    end
-    -- Database discovery may enumerate thousands of entries. While the old
-    -- process is still registered, polling its ID needs no database lookup.
-    if remaining > 0 and waited < t.grace + t.kill and same_root then return false end
-    if same_root and directory(State.root()) ~= project then return true end
-    if Pipeline.context_key() ~= context then
-      -- If the old process exits during a scope change, an automatic replay
-      -- must still restore service, but never carry attachment into a new root.
-      opts._resume = { root = root, buffers = stopped_bufs }
-      queue_reload(opts)
+    local ids = Clangd.remaining(state.clients)
+    if #ids > 0 and not expired then return false end
+    state.cancel = nil
+    if directory(State.root()) ~= state.project then
+      restart_state = nil
       return true
     end
-    if remaining > 0 then
-      -- Deliberately do NOT re-fire FileType here: starting a fresh clangd
-      -- while the old one is alive yields two clients indexing the same
-      -- project. Surface it and let the user retry once the exit finishes.
+    local pending = M._pending and M._pending._root == root
+    if pending then M._pending = false end
+    if #ids > 0 then
+      state.state = "stalled"
       vim.notify(
         (
-          "Scoper LSP: %d clangd client(s) still exiting %d ms "
-          .. "after shutdown was requested — skipped re-attach to avoid "
-          .. "duplicate clients; run :ScoperLspReload to retry"
-        ):format(remaining, waited),
+          "Scoper LSP: clangd #%s still exiting after %d ms. No duplicate started. "
+          .. "Check :ScoperShow and retry :ScoperLspReload after exit."
+        ):format(table.concat(ids, ", #"), elapsed),
         vim.log.levels.WARN
       )
+    elseif
+      pending
+      or Pipeline.context_key() ~= context
+      or (source and not vim.deep_equal(stamp, Cdb.stamp(source)))
+    then
+      -- A database rewrite can leave its path and the scope key unchanged.
+      -- Refresh once before launch, while there is no replacement to stop.
+      state.state = "refreshing"
+      refresh(state)
     else
-      M._reattach(reattach_targets(stopped_bufs))
-      notify_result(info, #ids)
+      reattach(state, info)
     end
     return true
   end
 
-  local finished = false
-  local timer = assert(vim.uv.new_timer())
-  timer:start(
-    t.poll,
-    t.poll,
-    vim.schedule_wrap(function()
-      -- Ticks queued before timer:close() still run afterwards when the main
-      -- loop was busy; they must not touch the closed handle or call done()
-      -- a second time.
-      if finished then return end
-      -- Any error ends the restart too: a timer left running would retry
-      -- the error every tick and the guard would never clear.
-      local ok, over = pcall(tick)
-      if ok and not over then return end
-      finished = true
-      timer:stop()
-      timer:close()
-      done()
-      if not ok then
-        M._applied_cmd = nil
-        vim.notify("Scoper LSP: clangd restart failed: " .. tostring(over), vim.log.levels.ERROR)
-      end
-    end)
-  )
+  state.cancel = Clangd.poll(t.poll, t.grace + t.kill, tick, function(err)
+    if state.state ~= "attaching" then state.cancel = nil end
+    done()
+    if err then
+      M._applied_cmd = nil
+      state.state = "failed"
+      vim.notify("Scoper LSP: clangd restart failed: " .. tostring(err), vim.log.levels.ERROR)
+    end
+  end)
 end
 
 -- ---------------------------------------------------------------------------
@@ -935,7 +1084,7 @@ function M.configure()
   if type(current) == "table" and current ~= M._owned_cmd then
     M._base_cmd = vim.deepcopy(current)
   end
-  if mode ~= "native" then M.attach_auto() end
+  M.attach_auto()
   M.apply_initial()
   if cfg.startup == "prepare" then install_prepare_gate() end
 end
@@ -979,7 +1128,15 @@ function M.cancel_preparation()
   return true
 end
 
-function M.dispose()
+function M.dispose(reconfiguring)
+  if not reconfiguring then
+    managed_generation = managed_generation + 1
+    M._pending = false
+    if restart_state and restart_state.state == "stopping" then M._reloading = false end
+    clear_restart()
+  elseif restart_state and restart_state.state ~= "stopping" then
+    clear_restart()
+  end
   Pipeline.cancel_workers()
   M.detach_auto()
   M._preparing = nil
@@ -1008,7 +1165,7 @@ end
 
 -- Reconcile final server options before activation, without reloading scopes.
 function M.reconfigure()
-  M.dispose()
+  M.dispose(true)
   local cfg = require("scoper").config.lsp or {}
   if cfg.mode ~= nil or cfg.clangd then M.configure() end
 end
@@ -1017,6 +1174,30 @@ function M.status()
   local result = Pipeline.status()
   result.startup = vim.deepcopy(M._startup or { state = "fallback" })
   result.automatic = automatic_enabled(result.mode)
+  local state = restart_state
+  if state and state.root == State.project_key() then
+    local records = vim.deepcopy(state.clients)
+    for _, record in ipairs(records) do
+      local client = vim.lsp.get_client_by_id(record.id)
+      record.registered = client ~= nil
+      if client then
+        record.stopping = client:is_stopped()
+        if client.rpc then record.transport_closing = client.rpc.is_closing() end
+      end
+      record.phase = record.exited and "process exited"
+        or record.exit_sent and "exit sent"
+        or record.acknowledged and "shutdown acknowledged"
+        or record.transport_closing and "transport closing"
+        or record.stopping and "stopping"
+        or "exit unconfirmed"
+    end
+    result.restart = {
+      state = state.state,
+      polling = state.cancel ~= nil,
+      clients = records,
+      attached = vim.deepcopy(state.attached),
+    }
+  end
   if
     M._owned_cmd
     and M._cmd_root == State.project_key()
