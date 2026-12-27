@@ -317,6 +317,7 @@ local function valid_target(target)
 end
 
 function M._reattach(bufs)
+  local root = Path.key(State.root())
   local targets = {}
   for _, buf in ipairs(bufs or vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and C_FAMILY[vim.bo[buf].filetype] then
@@ -332,7 +333,8 @@ function M._reattach(bufs)
     return
   end
   for _, target in ipairs(targets) do
-    -- An earlier FileType callback can delete, rename or repurpose a later buffer.
+    -- An earlier FileType callback can switch projects or repurpose a later buffer.
+    if root ~= Path.key(State.root()) or vim.v.exiting ~= vim.NIL then return end
     local buf = target.buf
     if valid_target(target) and #Clangd.clients(buf) == 0 then
       vim.api.nvim_exec_autocmds("FileType", {
@@ -391,7 +393,11 @@ function M.reload_clangd(opts)
   if stale_reload(opts) or (opts._root and opts._root ~= Path.key(State.root())) then return end
   -- Requests during preparation share the guard. Once shutdown starts,
   -- the pending refresh is folded into reattachment, never a second stop.
-  if restart_state and restart_state.state == "waiting_for_database" then
+  if
+    restart_state
+    and restart_state.root == Path.key(State.root())
+    and restart_state.state == "waiting_for_database"
+  then
     opts._resume = restart_state
   end
   if M._reloading then
@@ -433,6 +439,7 @@ end
 local function reattach(state, info)
   state.state = "attaching"
   local targets = M._reattach(reattach_targets(state.buffers))
+  if restart_state ~= state then return end
   if not targets or #targets == 0 then
     state.state = "idle"
     vim.notify("Scoper LSP: " .. info)
@@ -598,13 +605,18 @@ late_exit = function(record)
       return false
     end
     state.state = "exited"
-    if not M._reloading and state.root == Path.key(State.root()) and #our_clients(true) == 0 then
+    if M._reloading or state.root ~= Path.key(State.root()) then return true end
+    -- A FileType event may already have started a new client between
+    -- deregistration and this poll. Restore missing buffers without stopping it.
+    if #our_clients(true) == 0 then
       M.reload_clangd({ auto = true, _resume = state })
+    elseif #our_clients() > 0 then
+      reattach(state, "clangd already running")
     end
     return true
   end
   state.cancel = Clangd.poll(state.timing.poll, state.timing.kill, check, function(err)
-    state.cancel = nil
+    if state.state ~= "attaching" then state.cancel = nil end
     if err then vim.notify("Scoper LSP: " .. tostring(err), vim.log.levels.ERROR) end
   end)
 end
@@ -664,6 +676,14 @@ function restart(done, opts, context, selection, cmd, info, changed)
     if not client:is_stopped() then client:stop(t.grace) end
   end
 
+  local function refresh(target)
+    queue_reload({
+      auto = true,
+      _managed_generation = managed_generation,
+      _generation = M._auto_generation,
+      _resume = target,
+    })
+  end
   local function tick(expired, elapsed)
     if Path.key(State.root()) ~= root then
       -- Do not carry a forced restart across :cd. A new managed project
@@ -674,12 +694,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
         and automatic_enabled(Pipeline.mode())
         and #our_clients(true) == 0
       then
-        queue_reload({
-          auto = true,
-          _managed_generation = managed_generation,
-          _generation = M._auto_generation,
-          _resume = { root = Path.key(State.root()), buffers = {} },
-        })
+        refresh({ root = Path.key(State.root()), buffers = {} })
       end
       if restart_state == state then restart_state = nil end
       return true
@@ -690,17 +705,13 @@ function restart(done, opts, context, selection, cmd, info, changed)
         opts._managed_generation == managed_generation
         and vim.fn.exists("#scoper_lsp_auto#User") == 1
       then
-        queue_reload({
-          auto = true,
-          _managed_generation = managed_generation,
-          _generation = M._auto_generation,
-          _resume = state,
-        })
+        refresh(state)
       end
       return true
     end
     local ids = Clangd.remaining(state.clients)
     if #ids > 0 and not expired then return false end
+    state.cancel = nil
     local pending = M._pending and M._pending._root == root
     if pending then M._pending = false end
     if #ids > 0 then
@@ -720,12 +731,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
       -- A database rewrite can leave its path and the scope key unchanged.
       -- Refresh once before launch, while there is no replacement to stop.
       state.state = "refreshing"
-      queue_reload({
-        auto = true,
-        _managed_generation = managed_generation,
-        _generation = M._auto_generation,
-        _resume = state,
-      })
+      refresh(state)
     else
       reattach(state, info)
     end
