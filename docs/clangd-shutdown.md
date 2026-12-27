@@ -7,6 +7,7 @@ with Python 3.9+ and a direct path to the clangd binary.
 ```sh
 python3 clangd_shutdown.py /path/to/clangd --timeout 12
 python3 clangd_shutdown.py /path/to/clangd --timeout 12 --wait-symbols
+python3 clangd_shutdown.py /path/to/clangd --single
 ```
 
 The script creates a temporary header, twelve C++ sources and a compilation
@@ -30,6 +31,27 @@ without them. Timing affects reproduction. The
 with 23.1.0 and indexing enabled recorded 7 → 19 threads and no exit at 40 s.
 The symbol control exited in 2 s. These are bounded observations.
 
+With `--single` the program opens one file containing only
+`int f() { return 1; }`, with no header or database. This also reproduced
+the stall on both Linux versions. The twelve-file default makes the
+timing window easier to hit.
+
+## Confirmed Linux stacks
+
+GDB 16.3 sampled the direct child two seconds after exit was sent in a
+separate run of each release. Both samples had the same blocked frames
+in [TUScheduler.cpp](https://github.com/llvm/llvm-project/blob/ea7d852a70e8bdfaf601d6626a760f9771b2c4b4/clang-tools-extra/clangd/TUScheduler.cpp).
+
+| Threads | Frames from the samples |
+| --- | --- |
+| Main | `~TUScheduler` at 1660 waiting for `WorkerThreads` |
+| 2 AST workers | `run` at 1461 → update task at 949 → `PreambleThread::update` at 460 → condition variable wait |
+| 10 AST workers | `run` at 1454 waiting for the semaphore in `support/Threading.cpp` at 60 |
+
+No preamble worker was running in either sample. The two occupied slots
+explain the queue with `-j=2`. The samples identify the blocked waits.
+They do not establish the exact interleaving that led to them.
+
 ## Suspected ordering
 
 * [onShutdown](https://github.com/llvm/llvm-project/blob/ea7d852a70e8bdfaf601d6626a760f9771b2c4b4/clang-tools-extra/clangd/ClangdLSPServer.cpp#L712-L717)
@@ -45,7 +67,7 @@ The symbol control exited in 2 s. These are bounded observations.
   the peer stops, the change may wait for that request to be consumed.
   The wait in PreambleThread::update does not check Done. The scheduler
   waits for workers during destruction. This ordering fits the controls.
-  A blocked stack or instrumented scheduling trace is needed to confirm it.
+  An instrumented scheduling trace could confirm the order of stop and enqueue.
 
 [clangd#855](https://github.com/clangd/clangd/issues/855) discusses slow
 post-exit cleanup on macOS. It does not establish this small edit/close

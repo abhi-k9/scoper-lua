@@ -47,13 +47,17 @@ async def exercise(child, root, files, wait_symbols):
 
 
 async def run(exe, root, args):
-    files = [root / f"unit{i}.cpp" for i in range(12)]
-    for path in files:
-        path.write_text('#include "f.h"\nint g() { return f(); }\n')
-    (root / "f.h").write_text("inline int f() { return 1; }\n")
-    (root / "compile_commands.json").write_text(json.dumps([
-        dict(directory=str(root), file=str(p), arguments=["clang++", "-c", str(p)])
-        for p in files]))
+    if args.single:
+        files = [root / "one.cpp"]
+        files[0].write_text("int f() { return 1; }\n")
+    else:
+        files = [root / f"unit{i}.cpp" for i in range(12)]
+        for path in files:
+            path.write_text('#include "f.h"\nint g() { return f(); }\n')
+        (root / "f.h").write_text("inline int f() { return 1; }\n")
+        (root / "compile_commands.json").write_text(json.dumps([
+            dict(directory=str(root), file=str(p), arguments=["clang++", "-c", str(p)])
+            for p in files]))
     log = root / "stderr"
     with log.open("wb") as output:
         child = await asyncio.create_subprocess_exec(
@@ -86,6 +90,7 @@ async def run(exe, root, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("clangd", nargs="?", default="clangd")
+    parser.add_argument("--single", action="store_true", help="one file, no database or header")
     parser.add_argument("--wait-symbols", action="store_true")
     parser.add_argument("--timeout", type=int, choices=range(1, 121), metavar="SECONDS", default=10)
     options = parser.parse_args()
