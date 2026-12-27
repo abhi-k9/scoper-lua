@@ -77,6 +77,29 @@ function M.show(scoper, snapshot, valid)
   if selection.ambiguous or selection.requested and not selection.path then
     add("Press b to choose a build or :ScoperDatabase! to reset.")
   end
+  local restart = status.restart
+  if restart then
+    add("clangd restart: " .. restart.state)
+    for _, client in ipairs(restart.clients) do
+      local phase = client.exited and "process exited"
+        or client.exit_sent and "exit sent"
+        or client.acknowledged and "shutdown acknowledged"
+        or "shutdown requested"
+      add(
+        ("  #%d · %s · %s"):format(
+          client.id,
+          phase,
+          client.registered and "registered" or "removed"
+        )
+      )
+    end
+    if restart.attached and #restart.attached > 0 then
+      add("Last attachment: #" .. table.concat(restart.attached, ", #"))
+    end
+    if restart.state == "stalled" then
+      add("Waiting for exit. Check :checkhealth vim.lsp before retrying :ScoperLspReload.")
+    end
+  end
   local worker = status.worker
   if worker then
     add(("Worker: %s (%d ms)"):format(worker.outcome, worker.ms))

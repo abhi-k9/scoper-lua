@@ -987,7 +987,7 @@ describe("scoper.lsp restart", function()
     settle()
 
     assert.are.same({ buf }, reattached)
-    assert.is_truthy(notes[#notes].msg:find("restarted 1 clangd client", 1, true))
+    assert.is_nil(notes[#notes].msg:find("restarted", 1, true)) -- no verified replacement
     vim.api.nvim_buf_delete(buf, { force = true })
   end)
 
@@ -998,7 +998,7 @@ describe("scoper.lsp restart", function()
     exit(mine)
     settle()
     assert.is_nil(fresh.stopped_with)
-    assert.is_truthy(notes[#notes].msg:find("restarted 1 clangd client", 1, true))
+    assert.is_nil(notes[#notes].msg:find("restarted", 1, true)) -- no verified replacement
   end)
 
   it("skips the re-attach while a stopped clangd is still alive", function()
@@ -1051,6 +1051,79 @@ describe("scoper.lsp restart", function()
     exit(mine)
     settle()
     assert.is_table(reattached)
+  end)
+
+  it("coalesces forced and automatic repeats before the first replacement", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    for _ = 1, 5 do
+      lsp.reload_clangd()
+      lsp.reload_clangd({ auto = true })
+    end
+    assert.is_true(lsp.status().restart.polling)
+    exit(mine)
+    assert.is_true(vim.wait(1000, function()
+      return reattached ~= nil
+    end, 5))
+    local status = lsp.status().restart
+    assert.equals("idle", status.state)
+    assert.is_false(status.polling)
+    assert.is_false(status.clients[1].registered)
+    assert.equals(1, mine.stop_calls)
+    assert.equals(1, #notes)
+  end)
+
+  it("holds targets on a truncated source during shutdown until the next complete build", function()
+    State.add_paths("src")
+    State.set_enabled(true)
+    assert(lsp.write_filtered_compile_commands())
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    assert.equals(1, mine.stop_calls)
+    vim.fn.writefile({ "[{" }, p.cc)
+    exit(mine)
+    assert.is_true(vim.wait(10000, function()
+      local report = lsp.status().restart
+      return report and report.state == "waiting_for_database"
+    end, 10))
+    assert.is_nil(reattached)
+    assert.is_false(lsp.status().restart.polling)
+    p.write_cc({ p.entry("src/rebuilt.c") })
+    lsp.reload_clangd({ auto = true })
+    assert.is_true(vim.wait(10000, function()
+      return reattached ~= nil
+    end, 5))
+    assert.equals(2, lsp.status().kept)
+  end)
+
+  it("cancels a manual stop poll on disposal without waiting for the deadline", function()
+    local mine = fake_client(p.root)
+    lsp.reload_clangd()
+    assert.is_true(lsp.status().restart.polling)
+    lsp.dispose()
+    exit(mine)
+    assert.is_false(lsp._reloading)
+    assert.is_nil(lsp.status().restart)
+    assert.is_nil(reattached)
+  end)
+
+  it("does not bring back a renamed buffer or a closed last buffer", function()
+    local buf = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buf, p.root .. "/src/a.c")
+    vim.bo[buf].filetype = "c"
+    for _, close in ipairs({ false, true }) do
+      local mine = fake_client(p.root, { [buf] = "c" })
+      lsp.reload_clangd()
+      if close then
+        vim.api.nvim_buf_delete(buf, { force = true })
+      else
+        vim.api.nvim_buf_set_name(buf, p.root .. "/src/moved.c")
+      end
+      exit(mine)
+      settle()
+      assert.same({}, reattached)
+      reattached = nil
+    end
   end)
 
   it("retries automatically when the previous shutdown request failed", function()

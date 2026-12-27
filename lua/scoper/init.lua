@@ -103,12 +103,12 @@ local function dispose_inspection()
   if client then client.dispose() end
 end
 
-local function detach()
+local function detach(reconfiguring)
   dispose_inspection()
   local previous = package.loaded["scoper.lsp"]
   if previous then
     if previous.dispose then
-      previous.dispose()
+      previous.dispose(reconfiguring)
     else
       previous.detach_auto()
     end
@@ -145,7 +145,7 @@ local function setup(opts, cwd, root, document)
   M.config = merge(effective, base.project_config.overrides or {})
   State().default_excludes = vim.deepcopy(M.config.default_excludes or {})
   State().project_defaults = vim.deepcopy(document)
-  detach()
+  detach(true)
   local outcome = State().initialize(root)
   -- Remember the input, not the cwd after user callbacks. A nested :cd
   -- remains visible on the next observation even if its event was suppressed.
