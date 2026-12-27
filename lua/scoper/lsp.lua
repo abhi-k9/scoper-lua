@@ -370,19 +370,26 @@ end
 -- what is purely an LSP re-attach. The group is shared across servers.
 -- Check clangd itself before asking Neovim to attach it to these buffers.
 -- ---------------------------------------------------------------------------
-local function valid_target(target)
-  local buf = target.buf
+-- Hosts may deliberately suppress LSP attachment, e.g. on oversized files.
+-- Apply the same policy before replay and while waiting for initialization:
+-- a reread can change eligibility without changing the buffer name.
+local function eligible(buf)
+  local filter = (require("scoper").config.lsp or {}).reattach_filter
   return vim.api.nvim_buf_is_loaded(buf)
-    and vim.api.nvim_buf_get_name(buf) == target.name
     and vim.bo[buf].buftype == ""
     and C_FAMILY[vim.bo[buf].filetype]
+    and (not filter or filter(buf))
+end
+
+local function valid_target(target)
+  return eligible(target.buf) and vim.api.nvim_buf_get_name(target.buf) == target.name
 end
 
 function M._reattach(bufs)
   local root = State.project_key()
   local targets = {}
   for _, buf in ipairs(bufs or vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_is_loaded(buf) and C_FAMILY[vim.bo[buf].filetype] then
+    if eligible(buf) then
       table.insert(targets, { buf = buf, name = vim.api.nvim_buf_get_name(buf) })
     end
   end
