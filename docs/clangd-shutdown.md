@@ -1,7 +1,7 @@
 # clangd retains workers after rapid document changes and close
 
 Standalone issue draft. No Neovim, plugins, configuration or existing project
-are needed. Save [clangd_shutdown.py](../validation/clangd_shutdown.py) and run
+are needed. Save [clangd_shutdown.py](https://github.com/abhi-k9/scoper-lua/blob/main/validation/clangd_shutdown.py) and run
 with Python 3.9+ and a direct path to the clangd binary.
 
 ```sh
