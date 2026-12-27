@@ -9,8 +9,8 @@ local M = {}
 -- different includes/excludes under the same name; their clangd clients
 -- must never watch a shared file that either instance can overwrite.
 -- ---------------------------------------------------------------------------
-local function project_dir(root, cache)
-  return Path.normalize(cache .. "/" .. Util.cwd_hash(Path.key(root)))
+local function project_dir(key, cache)
+  return Path.normalize(cache .. "/" .. Util.cwd_hash(key))
 end
 
 local function index_path(project, cc)
@@ -18,11 +18,11 @@ local function index_path(project, cc)
 end
 
 function M.index_path(root, cache, cc)
-  return index_path(project_dir(root, cache), cc)
+  return index_path(project_dir(Path.project_key(root), cache), cc)
 end
 
-local function cache_dir(state, cache, fingerprint)
-  -- Same identity as store.lua's state path: util.cwd_hash of Path.key(root)
+local function cache_dir(state, cache, fingerprint, key)
+  -- Same identity as store.lua's state path: util.cwd_hash of Path.project_key(root)
   -- (case-insensitive on Windows), so the state file and this cache
   -- always agree on which project they belong to.
   -- Preserve readable cache paths for ordinary names. Legacy logical names
@@ -44,7 +44,7 @@ local function cache_dir(state, cache, fingerprint)
   then
     scope = "scope-" .. Host.sha256(name):sub(1, 32)
   end
-  local project = project_dir(state.root(), cache)
+  local project = project_dir(key, cache)
   return project .. "/" .. scope .. "/" .. fingerprint:sub(1, 32), project
 end
 
@@ -102,10 +102,11 @@ function M.plan(state, cache, mode, selection, context_key, opts)
   -- too so the skip path can report the same message as a real run.
   -- -------------------------------------------------------------------
   local brackets = Path.capture_brackets(scope.include)
+  local key = Path.project_key(state.root())
   local fingerprint = Host.sha256(Host.json.encode({
     -- Version 10 validates both command forms and rejects NUL in paths.
     10,
-    Path.key(state.root()),
+    key,
     cc,
     mode,
     scope.include,
@@ -114,7 +115,7 @@ function M.plan(state, cache, mode, selection, context_key, opts)
     -- Renamed sources can require either operation in the same integration mode.
     renamed and (copy and "copy" or "filter") or nil,
   }, { sort_keys = true }))
-  local out_dir, project_cache = cache_dir(state, cache, fingerprint)
+  local out_dir, project_cache = cache_dir(state, cache, fingerprint, key)
   local meta_path = out_dir .. "/.scoper-meta.json"
   local source = Cdb.stamp(cc)
   local meta = M.read_json(meta_path)

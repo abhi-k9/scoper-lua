@@ -1,6 +1,5 @@
 -- Observations are local to the stdio clients launched by Scoper. Keep the
 -- public RPC contract and Neovim's exit dispatcher (including user callbacks).
-local Path = require("scoper.path")
 local M = {}
 local observations = setmetatable({}, { __mode = "k" })
 
@@ -11,18 +10,7 @@ function M.clients(buf)
   return vim.lsp.get_clients({ name = "clangd", bufnr = buf, _uninitialized = true })
 end
 
-function M.start(argv, dispatchers, opts, root, on_exit)
-  -- FileType (including a previously queued root callback) can try to
-  -- launch while a reload waits. Neovim skips stopping clients for reuse.
-  for _, client in ipairs(M.clients()) do
-    if client:is_stopped() and Path.key(client.root_dir or "") == Path.key(root or "") then
-      -- Returning nil from cmd is supported starting in 0.13. In 0.12,
-      -- raising here lets lsp.start report the refusal before registration.
-      if vim.fn.has("nvim-0.13") == 1 then return nil end
-      error(("Scoper LSP: clangd #%d still exiting, launch deferred"):format(client.id))
-    end
-  end
-
+function M.start(argv, dispatchers, opts, on_exit)
   local observed = { acknowledged = false, exit_sent = false, exited = false }
   local hooks = vim.tbl_extend("force", dispatchers, {
     on_exit = function(code, signal)

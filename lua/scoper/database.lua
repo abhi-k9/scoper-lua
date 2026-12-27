@@ -5,7 +5,7 @@ local M = {}
 
 local function inspect_candidate(path, root, stat)
   assert(type(path) == "string" and path ~= "", "database path must be a nonempty string")
-  local full = Path.absolute(path, root)
+  local full = Path.selection(path, root)
   local st = stat(full)
   if st and st.type == "directory" then
     full = Path.absolute("compile_commands.json", full)

@@ -39,7 +39,7 @@ local function resolve_root(resolver, cwd)
   if type(resolver) == "function" then chosen = resolver(cwd) end
   if chosen == nil or chosen == false or chosen == "" then return cwd end
   assert(type(chosen) == "string", "Scoper project.root must resolve to a path string")
-  return Path.absolute(chosen, cwd)
+  return Path.selection(chosen, cwd)
 end
 
 local function new(options)
@@ -103,6 +103,12 @@ local function new(options)
 
   function M.root()
     return root or M.resolve_root()
+  end
+
+  -- Use the key captured when the store opened, even if an alias has
+  -- since changed. Observation and explicit reload resolve it again.
+  function M.project_key()
+    return store and store.key or Path.project_key(M.root())
   end
 
   local function ensure_store()
@@ -185,7 +191,7 @@ local function new(options)
 
   function M.load(opts)
     opts = opts or {}
-    local next_root = opts.root and Path.absolute(opts.root, Path.cwd()) or M.resolve_root()
+    local next_root = opts.root and Path.selection(opts.root, Path.cwd()) or M.resolve_root()
     return load_store(next_root, Store.open(next_root, fresh_state, options), opts.quiet)
   end
 
@@ -207,7 +213,7 @@ local function new(options)
   end
 
   function M.initialize(next_root)
-    next_root = next_root and Path.absolute(next_root, Path.cwd()) or M.resolve_root()
+    next_root = next_root and Path.selection(next_root, Path.cwd()) or M.resolve_root()
     local next_store = Store.open(next_root, fresh_state, options)
     if
       store
@@ -322,7 +328,7 @@ local function new(options)
     -- A canceled picker has no subsequent mutator to announce a refresh.
     if sync() then fire_change("refresh", refresh_fields) end
     return {
-      root = Path.key(M.root()),
+      root = M.project_key(),
       scope = M.active_name(),
       revision = revision,
       database = M.database(),
@@ -345,13 +351,24 @@ local function new(options)
   function M.set_database(path)
     assert(path == nil or type(path) == "string", "database selection must be a path or nil")
     local refreshed = sync()
-    local next_path = path and path ~= "" and Path.absolute(path, M.root()) or nil
+    local next_path = path and path ~= "" and Path.selection(path, M.root()) or nil
     if unchanged(next_path == M.database()) then
       return refuse_after_sync(refreshed, "unchanged")
     end
     M.state.database_path = next_path
     M.save()
     return fire_change("database", { "database" }, refreshed)
+  end
+
+  -- Compare incoming absolute buffer names and persisted relative includes
+  -- in the same spelling. Expand environment variables only for user input.
+  local function include_paths()
+    local aliases, cwd = {}, M.root()
+    local function absolute(path, input)
+      local raw = Path.absolute(path, cwd, input and { expand_env = true } or nil)
+      return Path.expand_short(raw, aliases), raw
+    end
+    return Path.expand_short(cwd, aliases), absolute
   end
 
   -- Add directory/path entries to the active scope's include list. Duplicates
@@ -367,24 +384,29 @@ local function new(options)
     local scope = M.active_scope()
     if not scope then return 0, {}, refuse_after_sync(refreshed, "missing_scope") end
 
-    local cwd = M.root()
+    local cwd, absolute = include_paths()
     local seen = {}
     for _, existing in ipairs(scope.include) do
-      seen[Path.fold(Path.absolute(existing, cwd))] = true
+      seen[Path.fold(absolute(existing))] = true
     end
     local added, missing = 0, {}
     for _, p in ipairs(paths) do
-      local abs = Path.absolute(p, cwd, { expand_env = true })
+      local abs, raw = absolute(p, true)
       local key = Path.fold(abs)
       if not seen[key] then
         local stored = Path.relative(abs, cwd)
         -- Only absolute expressions resolve existing bracket components as
         -- literals. Relativizing one would silently turn it into a class.
-        if stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)) then stored = abs end
+        if
+          Path.is_absolute(stored)
+          or (stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)))
+        then
+          stored = raw
+        end
         seen[key] = true
         table.insert(scope.include, stored)
         added = added + 1
-        if not Path.is_glob(p) and not Host.uv.fs_stat(abs) then table.insert(missing, stored) end
+        if not Path.is_glob(p) and not Host.uv.fs_stat(raw) then table.insert(missing, stored) end
       end
     end
 
@@ -403,16 +425,16 @@ local function new(options)
     local scope = M.active_scope()
     if not scope then return 0, refuse_after_sync(refreshed, "missing_scope") end
 
-    local cwd = M.root()
+    local _, absolute = include_paths()
     local targets = {}
     for _, p in ipairs(paths) do
-      targets[Path.fold(Path.absolute(p, cwd, { expand_env = true }))] = true
+      targets[Path.fold(absolute(p, true))] = true
     end
 
     local removed = 0
     local kept = {}
     for _, stored in ipairs(scope.include) do
-      if targets[Path.fold(Path.absolute(stored, cwd))] then
+      if targets[Path.fold(absolute(stored))] then
         removed = removed + 1
       else
         table.insert(kept, stored)

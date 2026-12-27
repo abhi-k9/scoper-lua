@@ -103,6 +103,11 @@ for _ = 1, 8 do
   vim.cmd.ScoperLspReload()
 end
 lsp.reload_clangd({ auto = true })
+-- A fresh root callback can return another spelling of the same directory.
+-- It must not launch a second process while the original client is stopping.
+local alias = base .. "/alias"
+assert(vim.uv.fs_symlink(root, alias, { dir = true, junction = vim.fn.has("win32") == 1 }))
+vim.lsp.config("clangd", { root_dir = alias })
 local c = edit("c")
 vim.api.nvim_buf_delete(b, { force = true })
 wait("bounded stop", function()
@@ -112,6 +117,8 @@ assert(#logs() == 1, "duplicate clangd launched during shutdown")
 local stalled = lsp.status().restart
 assert(stalled.state == "stalled" and stalled.clients[1].id == first.id)
 assert(stalled.clients[1].acknowledged and stalled.clients[1].exit_sent)
+assert(stalled.clients[1].stopping and stalled.clients[1].phase == "exit sent")
+assert(not stalled.clients[1].exited and stalled.clients[1].registered)
 assert(not stalled.polling)
 assert(not exits[first.id] and vim.lsp.get_client_by_id(first.id))
 vim.fn.delete(marker("hold"))

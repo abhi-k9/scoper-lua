@@ -142,7 +142,8 @@ Run `python validation/clangd_recovery.py` on Linux or Windows with Git and
 Neovim on PATH. Two editors share a disposable Git project and have separate
 homes and logs. A synthetic stdio server records launches and protocol events
 by PID. File barriers hold the shutdown response or the process exit. The
-fixture checks replacement client IDs, buffer membership, preserved callbacks,
+fixture changes the server root to a symlink or Windows junction during
+shutdown. It checks duplicate launches, client IDs, buffers, preserved callbacks,
 timer completion, crash paths, the second editor and child exit during quit.
 The deliberate failures use exit codes 17 and 18.
 
@@ -166,6 +167,14 @@ client and no restart on an unchanged automatic refresh. Each build launches
 one worker. The fixture checks a clean exit for all three clients, including
 the one replaced by the build switch. The Neovim 0.13 Linux and Windows jobs run both commands when
 the system clangd executable is installed.
+
+The first command also runs [the project alias probe](../validation/project_identity.lua)
+in a separate editor. It compares a Git checkout with its POSIX symlink
+or Windows short name, verifies the running command via `ps` or PowerShell,
+and checks diagnostics, hover, definition and completion before and after
+manual reload. Expect new client and process IDs. Windows requires Python
+for `GetShortPathNameW` and `os.path.samefile`. If no distinct short name
+exists, the probe reports that and exercises a junction.
 
 On Windows, append a third argument to the second command for the path
 to the pinned mason.nvim checkout (see the reference workflow). This run

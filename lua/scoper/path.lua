@@ -153,11 +153,17 @@ local function cmp_key(s)
   end
 end
 
--- Identity of a path for equality / dedupe / hashing: normalized, and
+-- Lexical identity for equality / dedupe / hashing: normalized, and
 -- lower-cased on Windows, so "Src" and "src",
 -- or "C:/Proj" and "c:/proj", are the same entry there.
 function M.key(path)
   return cmp_key(M.normalize(path))
+end
+
+-- A short name is another spelling of the same logical directory. Keep
+-- deliberate symlink roots distinct for scope storage and picker results.
+function M.project_key(root)
+  return cmp_key(M.expand_short(M.normalize(root)))
 end
 
 -- Comparison form of a path that is already normalized (cheaper than key()
@@ -253,6 +259,27 @@ function M.absolute(path, base, opts, base_cache)
 end
 
 -- ---------------------------------------------------------------------------
+-- Project roots and database selectors name filesystem objects. On POSIX
+-- the kernel follows a link before "..". Resolve through the last parent
+-- component before normalizing, leaving a possibly missing suffix literal.
+-- Never invent a valid selection by cancelling a missing directory with "..".
+function M.selection(path, base)
+  if not M.is_windows and path:find("..", 1, true) then
+    local raw = path
+    if raw:sub(1, 2) ~= "~/" and not M.is_absolute(raw) then raw = base .. "/" .. raw end
+    local prefix, suffix = (raw .. "/"):match("^(.*/%.%.)/(.*)$")
+    if prefix then
+      if prefix:sub(1, 2) == "~/" then
+        prefix = assert(Platform.uv.os_homedir()) .. prefix:sub(2)
+      end
+      local resolved, err = Platform.uv.fs_realpath(prefix)
+      assert(resolved, err)
+      return M.normalize(resolved .. "/" .. suffix)
+    end
+  end
+  return M.absolute(path, base)
+end
+
 -- True iff `child` is `parent` or a descendant of `parent`. Both paths are
 -- normalized inside; callers don't need to pre-normalize.
 --
@@ -307,7 +334,7 @@ end
 -- to the process API also avoids Windows' implicit cwd search.
 -- A package manager can point to a native binary behind a launcher. Apply
 -- the same workspace checks to it before considering the next PATH entry.
-function M.find_program(name, root, path, alternate)
+function M.find_program(name, root, path, alternate, project)
   local uv = Platform.uv
   local separator = M.is_windows and ";" or ":"
   local cwd = uv.cwd()
@@ -326,7 +353,10 @@ function M.find_program(name, root, path, alternate)
       return base
         and (M.is_under(candidate, base) or M.is_under(real, uv.fs_realpath(base) or base))
     end
-    if real and not inside(root) and not inside(cwd) then return candidate end
+    -- The server root, global project and window cwd can all differ.
+    if real and not inside(root) and not inside(cwd) and not inside(project) then
+      return candidate
+    end
   end
   for directory in (path or ""):gmatch("[^" .. separator .. "]+") do
     if M.is_windows then directory = directory:gsub('^"(.*)"$', "%1"):gsub("\\", "/") end

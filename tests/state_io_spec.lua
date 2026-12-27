@@ -11,7 +11,10 @@ describe("Scoper state I/O recovery", function()
     package.loaded["scoper.state"] = nil
     State = require("scoper.state")
     State.load({ quiet = true })
-    path = vim.fn.stdpath("data") .. "/scoper/" .. Util.cwd_hash(Path.key(State.root())) .. ".json"
+    path = vim.fn.stdpath("data")
+      .. "/scoper/"
+      .. Util.cwd_hash(Path.project_key(State.root()))
+      .. ".json"
     original = {
       mkdir = Util.ensure_directory,
       readfile = vim.fn.readfile,

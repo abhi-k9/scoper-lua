@@ -126,7 +126,7 @@ local function setup(opts, cwd, root, document)
   root = root or require("scoper.session").resolve_root(resolver, cwd)
   State().configure_project(resolver)
   base_options = vim.deepcopy(opts or {})
-  local key = require("scoper.path").key(root)
+  local key = require("scoper.path").project_key(root)
   local err
   if base.project_config.enabled == false then
     document = {}
@@ -177,7 +177,9 @@ local function reconcile(cwd)
   local Path = require("scoper.path")
   local state = State()
   local resolved = state.resolve_root(cwd)
-  if Path.key(resolved) ~= Path.key(state.root()) then return setup(base_options, cwd, resolved) end
+  if Path.project_key(resolved) ~= state.project_key() then
+    return setup(base_options, cwd, resolved)
+  end
   observed_cwd = cwd
 end
 

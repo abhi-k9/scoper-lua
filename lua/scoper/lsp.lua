@@ -136,14 +136,47 @@ function M.clangd_cmd(extra_args)
   return cmd, info, changed
 end
 
--- Does a clangd rooted at `dir` belong to this project? Either directory
--- may contain the other (cwd in a subfolder of the repository, or a root
--- marker below the cwd). No root (single-file mode) counts as ours.
-local function ours(dir)
-  if type(dir) ~= "string" or dir == "" then return true end
-  local root = State.root()
-  return Path.is_under(dir, root) or Path.is_under(root, dir)
+-- Resolve only at ownership boundaries. In particular, never collapse
+-- link/.. before asking the OS, or infer ownership from two failed lookups.
+-- Keep the on-disk case returned by realpath even on Windows.
+local function directory(path)
+  if type(path) ~= "string" or path == "" then return end
+  if not Path.is_absolute(Path.is_windows and path:gsub("\\", "/") or path) then return end
+  local real = vim.uv.fs_realpath(path)
+  if real and Path.is_dir(real) then return Path.normalize(real) end
 end
+
+-- A server marker may be above or below the chosen working directory,
+-- but a nested checkout (including a worktree .git file) is independent.
+local function contains(parent, child)
+  if not parent or not child or not Path.key_under(child, parent) then return false end
+  while child ~= parent do
+    local _, _, code = vim.uv.fs_lstat(child .. "/.git")
+    if code ~= "ENOENT" then return false end
+    child = vim.fs.dirname(child)
+  end
+  return true
+end
+
+local function owns(project, server)
+  return contains(project, server) or contains(server, project)
+end
+
+-- Missing leaf names are normal for new buffers. Only accept an existing
+-- parent, and never look through a dangling link as if it were a new file.
+local function project_buffer(project, name)
+  if not project or name == "" then return false end
+  local real, _, code = vim.uv.fs_realpath(name)
+  if not real then
+    if code ~= "ENOENT" or vim.uv.fs_lstat(name) then return false end
+    return contains(project, directory(vim.fs.dirname(name)))
+  end
+  return contains(project, vim.fs.dirname(Path.normalize(real)))
+end
+
+-- A retargeted link must not confer ownership of an already running
+-- server. The transport has the lifetime of that specific client.
+local launched = setmetatable({}, { __mode = "k" })
 
 local function server_path(env)
   if not env then return end
@@ -161,7 +194,8 @@ local function find_clangd(root, path)
     Path.is_windows and "clangd.exe" or "clangd",
     root or State.root(),
     path or vim.env.PATH,
-    Path.is_windows and require("scoper.mason").clangd or nil
+    Path.is_windows and require("scoper.mason").clangd or nil,
+    root and State.root()
   )
 end
 
@@ -171,8 +205,14 @@ end
 local function spawn(dispatchers, config)
   -- A delayed root callback can reach the global launcher after a project
   -- switch, before the new database is prepared. Never borrow the old one.
-  local root = Path.key(State.root())
-  local cmd = root == M._cmd_root and ours(config.root_dir) and M._cmd or base_clangd_cmd()
+  local root = State.project_key()
+  local project = directory(State.root())
+  local server = directory(config.root_dir)
+  local cmd = root == M._cmd_root
+      and project == M._cmd_directory
+      and owns(project, server)
+      and M._cmd
+    or base_clangd_cmd()
   -- A bare clangd on Windows can resolve to a program in the project
   -- even when it is absent from PATH. Preserve explicit trusted argv.
   if cmd[1] == "clangd" then
@@ -188,11 +228,28 @@ local function spawn(dispatchers, config)
   -- 0.12 releases inherit the editor's cwd unless cmd_cwd is explicit.
   local cwd = config.cmd_cwd
   if not cwd and vim.fn.has("nvim-0.12.7") == 1 then cwd = config.root_dir end
-  return Clangd.start(cmd, dispatchers, {
+  -- Use the launch directory even if the logical root has since been
+  -- retargeted. An unrelated, missing root must never be a wildcard.
+  if server then
+    for _, client in ipairs(Clangd.clients()) do
+      local original = launched[client.rpc]
+      if
+        client:is_stopped()
+        and (original == server or original == nil and directory(client.root_dir) == server)
+      then
+        -- 0.12 needs an error to abort before registration. 0.13 accepts nil.
+        if vim.fn.has("nvim-0.13") == 1 then return nil end
+        error(("Scoper LSP: clangd #%d still exiting, launch deferred"):format(client.id))
+      end
+    end
+  end
+  local rpc = Clangd.start(cmd, dispatchers, {
     cwd = cwd,
     env = config.cmd_env,
     detached = config.detached,
-  }, config.root_dir, late_exit)
+  }, late_exit)
+  if rpc then launched[rpc] = server or false end
+  return rpc
 end
 
 local C_FAMILY = { c = true, cpp = true, objc = true, objcpp = true, cuda = true }
@@ -225,7 +282,8 @@ end
 -- vim.lsp.enable()'s if setup() ran before the first vim.lsp.enable()
 -- (autocmds for one event run oldest first).
 function M._apply(cmd)
-  M._cmd, M._cmd_root = cmd, Path.key(State.root())
+  M._cmd, M._cmd_root = cmd, State.project_key()
+  M._cmd_directory = directory(State.root())
   if not M._ownership then M._ownership = { cmd = (vim.lsp.config.clangd or {}).cmd } end
   local group = vim.api.nvim_create_augroup("scoper_clangd_cmd", { clear = true })
   if available(cmd[1]) then
@@ -254,23 +312,27 @@ function M._apply(cmd)
   })
 end
 
--- A rootless client may be serving a file from another project. For a
--- shared ancestor, require evidence that this project uses the client too.
-local function belongs(client)
-  local dir, root = client.root_dir, State.root()
-  if dir and dir ~= "" and Path.is_under(dir, root) then return true end
-  if not ours(dir) then return false end
-  for buf in pairs(client.attached_buffers or {}) do
-    if vim.api.nvim_buf_is_valid(buf) and Path.is_under(vim.api.nvim_buf_get_name(buf), root) then
-      return true
-    end
-  end
-  return false
-end
-
+-- Running clangd clients of this project.
 local function our_clients(include_stopping)
+  local project = directory(State.root())
   return vim.tbl_filter(function(c)
-    return (include_stopping or not c:is_stopped()) and belongs(c)
+    if not include_stopping and c:is_stopped() then return false end
+    local server = directory(c.root_dir)
+    local original = launched[c.rpc]
+    if original ~= nil and original ~= server then return false end
+    if contains(project, server) then return true end
+    -- A shared ancestor can also serve a sibling folder. Only restart
+    -- it when one of its actual buffers belongs to this project.
+    if contains(server, project) then
+      for buf in pairs(c.attached_buffers or {}) do
+        if
+          vim.api.nvim_buf_is_valid(buf) and project_buffer(project, vim.api.nvim_buf_get_name(buf))
+        then
+          return true
+        end
+      end
+    end
+    return false
   end, Clangd.clients())
 end
 
@@ -278,7 +340,7 @@ end
 -- still have under the same name, plus this project's buffers that have no
 -- clangd.
 local function reattach_targets(stopped_bufs)
-  local root = State.root()
+  local project = directory(State.root())
   local out = {}
   for _, buf in ipairs(vim.api.nvim_list_bufs()) do
     if
@@ -288,7 +350,7 @@ local function reattach_targets(stopped_bufs)
       and #Clangd.clients(buf) == 0
     then
       local name = vim.api.nvim_buf_get_name(buf)
-      if stopped_bufs[buf] == name or (not stopped_bufs[buf] and Path.is_under(name, root)) then
+      if stopped_bufs[buf] == name or (not stopped_bufs[buf] and project_buffer(project, name)) then
         table.insert(out, buf)
       end
     end
@@ -317,7 +379,7 @@ local function valid_target(target)
 end
 
 function M._reattach(bufs)
-  local root = Path.key(State.root())
+  local root = State.project_key()
   local targets = {}
   for _, buf in ipairs(bufs or vim.api.nvim_list_bufs()) do
     if vim.api.nvim_buf_is_loaded(buf) and C_FAMILY[vim.bo[buf].filetype] then
@@ -334,7 +396,7 @@ function M._reattach(bufs)
   end
   for _, target in ipairs(targets) do
     -- An earlier FileType callback can switch projects or repurpose a later buffer.
-    if root ~= Path.key(State.root()) or vim.v.exiting ~= vim.NIL then return end
+    if root ~= State.project_key() or vim.v.exiting ~= vim.NIL then return end
     local buf = target.buf
     if valid_target(target) and #Clangd.clients(buf) == 0 then
       vim.api.nvim_exec_autocmds("FileType", {
@@ -373,7 +435,7 @@ end
 local function queue_reload(opts)
   -- Only coalesce requests for the same project. A forced reload in one
   -- project must not turn a later automatic request elsewhere into a restart.
-  local root = Path.key(State.root())
+  local root = State.project_key()
   local pending = M._pending and M._pending._root == root and M._pending
   local auto = opts.auto and (not pending or pending.auto)
   M._pending = {
@@ -390,12 +452,12 @@ function M.reload_clangd(opts)
   opts = vim.tbl_extend("force", {}, opts or {})
   opts._managed_generation = opts._managed_generation or managed_generation
   if opts.auto then opts._generation = opts._generation or (M._auto_generation or 0) end
-  if stale_reload(opts) or (opts._root and opts._root ~= Path.key(State.root())) then return end
+  if stale_reload(opts) or (opts._root and opts._root ~= State.project_key()) then return end
   -- Requests during preparation share the guard. Once shutdown starts,
   -- the pending refresh is folded into reattachment, never a second stop.
   if
     restart_state
-    and restart_state.root == Path.key(State.root())
+    and restart_state.root == State.project_key()
     and restart_state.state == "waiting_for_database"
   then
     opts._resume = restart_state
@@ -449,7 +511,7 @@ local function reattach(state, info)
   -- count live initialized clients on surviving, unchanged buffers.
   local t = state.timing
   local function check(expired)
-    if state.root ~= Path.key(State.root()) then return true end
+    if state.root ~= State.project_key() then return true end
     local missing, ids = {}, {}
     for _, target in ipairs(targets) do
       if valid_target(target) then
@@ -521,13 +583,21 @@ end
 -- guard (and replays a queued reload), so the guard also covers the filter.
 -- A project switch discards the old request, including manual attempts.
 function M._start_reload(done, opts)
-  local root = Path.key(State.root())
+  local root = State.project_key()
+  local project = directory(State.root())
   local context, selection = Pipeline.context_key()
   M._filter_async(function(dir, info, changed, _, obsolete, resolved, current, cancelled, reason)
     local ok, err = pcall(function()
       -- No client has been stopped yet. Leaving the project cancels this
       -- request; done() still services an independent reload queued there.
-      if cancelled or stale_reload(opts) or Path.key(State.root()) ~= root then return done() end
+      if
+        cancelled
+        or stale_reload(opts)
+        or State.project_key() ~= root
+        or directory(State.root()) ~= project
+      then
+        return done()
+      end
       if not obsolete and not current then
         current, resolved = Pipeline.context_key()
       end
@@ -578,7 +648,7 @@ end
 -- Two projects may use the same flags, particularly in native discovery
 -- fallback. Applying a command in one says nothing about the other's clients.
 local function command_key(cmd)
-  return Path.key(State.root()) .. "\0" .. table.concat(cmd, "\0")
+  return State.project_key() .. "\0" .. table.concat(cmd, "\0")
 end
 
 -- A timed-out managed process can still exit. Remember one passive
@@ -597,7 +667,13 @@ late_exit = function(record)
     if old == record then matched = true end
     if old.exited == false then return end
   end
-  if not matched or state.root ~= Path.key(State.root()) then return end
+  if
+    not matched
+    or state.root ~= State.project_key()
+    or directory(State.root()) ~= state.project
+  then
+    return
+  end
   state.state = "exiting"
   local function check(expired)
     if #Clangd.remaining(state.clients) > 0 then
@@ -605,7 +681,7 @@ late_exit = function(record)
       return false
     end
     state.state = "exited"
-    if M._reloading or state.root ~= Path.key(State.root()) then return true end
+    if M._reloading or state.root ~= State.project_key() then return true end
     -- A FileType event may already have started a new client between
     -- deregistration and this poll. Restore missing buffers without stopping it.
     if #our_clients(true) == 0 then
@@ -622,7 +698,7 @@ late_exit = function(record)
 end
 
 function restart(done, opts, context, selection, cmd, info, changed)
-  local key, root = command_key(cmd), Path.key(State.root())
+  local key, root = command_key(cmd), State.project_key()
   local resume = opts._resume and opts._resume.root == root and opts._resume
   local clients = our_clients(true)
   local stopping = false
@@ -651,6 +727,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
   clear_restart()
   local state = {
     root = root,
+    project = directory(State.root()),
     state = "stopping",
     timing = t,
     clients = #clients == 0 and resume and resume.clients or {},
@@ -685,7 +762,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
     })
   end
   local function tick(expired, elapsed)
-    if Path.key(State.root()) ~= root then
+    if State.project_key() ~= root then
       -- Do not carry a forced restart across :cd. A new managed project
       -- with unattached buffers can still need its own initial preparation.
       if
@@ -694,7 +771,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
         and automatic_enabled(Pipeline.mode())
         and #our_clients(true) == 0
       then
-        refresh({ root = Path.key(State.root()), buffers = {} })
+        refresh({ root = State.project_key(), buffers = {} })
       end
       if restart_state == state then restart_state = nil end
       return true
@@ -712,6 +789,10 @@ function restart(done, opts, context, selection, cmd, info, changed)
     local ids = Clangd.remaining(state.clients)
     if #ids > 0 and not expired then return false end
     state.cancel = nil
+    if directory(State.root()) ~= state.project then
+      restart_state = nil
+      return true
+    end
     local pending = M._pending and M._pending._root == root
     if pending then M._pending = false end
     if #ids > 0 then
@@ -892,7 +973,13 @@ local function install_prepare_gate()
     end
     local function resolved(root)
       if generation ~= M._auto_generation or not current_buffer() then return end
-      if not ours(root) or not Path.is_under(name, State.root()) then return on_dir(root) end
+      local project = directory(State.root())
+      if not project_buffer(project, name) then return on_dir(root) end
+      -- The gate has a buffer to identify a single-file launch. A bare
+      -- launcher has no such proof and leaves unrooted clients alone.
+      root = root or State.root()
+      local server = directory(root)
+      if not owns(project, server) then return on_dir(root) end
       local finished = false
       local timeout = (require("scoper").config.lsp or {}).prepare_timeout_ms or 5000
       local timer = vim.defer_fn(function()
@@ -915,14 +1002,19 @@ local function install_prepare_gate()
       attempt = function()
         if finished then return end
         if generation ~= M._auto_generation or not current_buffer() then return complete() end
-        if not Path.is_under(name, State.root()) then
-          complete()
-          return on_dir(root)
-        end
         local context, selection = Pipeline.context_key()
         M.prepare(function(dir, info, changed, _, obsolete, _, _, cancelled)
           if finished then return end
-          if generation ~= M._auto_generation or not current_buffer() then return complete() end
+          if
+            generation ~= M._auto_generation
+            or not current_buffer()
+            or directory(State.root()) ~= project
+            or directory(root) ~= server
+            or not project_buffer(project, name)
+            or not owns(project, server)
+          then
+            return complete()
+          end
           if cancelled then
             M._startup = { state = "cancelled", reason = "run :ScoperLspReload to retry" }
             return complete()
@@ -1048,7 +1140,7 @@ function M.dispose(reconfiguring)
   Pipeline.cancel_workers()
   M.detach_auto()
   M._preparing = nil
-  M._startup, M._cmd, M._cmd_root = nil, nil, nil
+  M._startup, M._cmd, M._cmd_root, M._cmd_directory = nil, nil, nil, nil
   pcall(vim.api.nvim_del_augroup_by_name, "scoper_clangd_cmd")
   if not M._ownership then return end
   local current = vim.lsp.config.clangd or {}
@@ -1083,12 +1175,21 @@ function M.status()
   result.startup = vim.deepcopy(M._startup or { state = "fallback" })
   result.automatic = automatic_enabled(result.mode)
   local state = restart_state
-  if state and state.root == Path.key(State.root()) then
+  if state and state.root == State.project_key() then
     local records = vim.deepcopy(state.clients)
     for _, record in ipairs(records) do
       local client = vim.lsp.get_client_by_id(record.id)
       record.registered = client ~= nil
-      if client and client.rpc then record.transport_closing = client.rpc.is_closing() end
+      if client then
+        record.stopping = client:is_stopped()
+        if client.rpc then record.transport_closing = client.rpc.is_closing() end
+      end
+      record.phase = record.exited and "process exited"
+        or record.exit_sent and "exit sent"
+        or record.acknowledged and "shutdown acknowledged"
+        or record.transport_closing and "transport closing"
+        or record.stopping and "stopping"
+        or "exit unconfirmed"
     end
     result.restart = {
       state = state.state,
@@ -1097,7 +1198,11 @@ function M.status()
       attached = vim.deepcopy(state.attached),
     }
   end
-  if M._owned_cmd and M._cmd_root == Path.key(State.root()) then
+  if
+    M._owned_cmd
+    and M._cmd_root == State.project_key()
+    and M._cmd_directory == directory(State.root())
+  then
     result.effective = vim.deepcopy(M._cmd)
   end
   return result

@@ -81,14 +81,10 @@ function M.show(scoper, snapshot, valid)
   if restart then
     add("clangd restart: " .. restart.state)
     for _, client in ipairs(restart.clients) do
-      local phase = client.exited and "process exited"
-        or client.exit_sent and "exit sent"
-        or client.acknowledged and "shutdown acknowledged"
-        or "shutdown requested"
       add(
         ("  #%d · %s · %s"):format(
           client.id,
-          phase,
+          client.phase,
           client.registered and "registered" or "removed"
         )
       )
