@@ -2,7 +2,8 @@ local Lsp = require("scoper.lsp")
 local State = require("scoper.state")
 
 describe("clangd restart targets", function()
-  local buffers, hook
+  local buffers, hook, previous_filter
+  local scoper = require("scoper")
   local is_enabled = vim.lsp.is_enabled
 
   local function buffer(name)
@@ -19,6 +20,7 @@ describe("clangd restart targets", function()
   end
 
   before_each(function()
+    previous_filter = scoper.config.lsp.reattach_filter
     buffers = {}
     vim.lsp.is_enabled = function(name)
       return name == "clangd"
@@ -26,12 +28,34 @@ describe("clangd restart targets", function()
   end)
 
   after_each(function()
+    scoper.config.lsp.reattach_filter = previous_filter
     vim.lsp.is_enabled = is_enabled
     if hook then vim.api.nvim_del_autocmd(hook) end
     hook = nil
     for _, buf in ipairs(buffers) do
       if vim.api.nvim_buf_is_valid(buf) then vim.api.nvim_buf_delete(buf, { force = true }) end
     end
+  end)
+
+  it("omits host-excluded buffers from both FileType replay and attachment checks", function()
+    local normal = buffer(vim.fn.tempname() .. ".cpp")
+    local blocked = buffer(vim.fn.tempname() .. ".cpp")
+    local visited = {}
+    on_attach(function(event)
+      table.insert(visited, event.buf)
+    end)
+    scoper.config.lsp.reattach_filter = function(buf)
+      return buf ~= blocked
+    end
+
+    local targets = Lsp._reattach({ normal, blocked })
+    assert.are.same({ normal }, visited)
+    assert.are.equal(1, #targets)
+    assert.are.equal(normal, targets[1].buf)
+    assert.is_nil(Lsp._reattach({ blocked }))
+    scoper.config.lsp.reattach_filter = nil
+    Lsp._reattach({ blocked })
+    assert.are.same({ normal, blocked }, visited)
   end)
 
   it("does not attach a buffer renamed into another project while clangd stops", function()

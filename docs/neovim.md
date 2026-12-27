@@ -662,6 +662,15 @@ Only loaded, unchanged C-family buffers without a clangd client are eligible.
 Scoper checks attachment for up to `exit_timeout_ms` after requesting it.
 A failed initialization or a later crash requires an explicit retry.
 
+If your editor intentionally blocks LSP for some files, set
+`lsp.reattach_filter` in Lua `setup()` to a fast, side-effect-free function.
+For example, `reattach_filter = function(buf) return not vim.b[buf].big_file end`
+excludes files marked by a host's large-file policy. Scoper skips those
+buffers during reload and checks the filter again while waiting for attachment.
+Returning false prevents a spurious missing-client warning. Your editor still
+controls initial attachment. This callback is optional and cannot be set in
+`.scoper.json`.
+
 Outputs are immutable content-addressed cache objects. Source changes during
 preparation are retried once, then reported. Metadata checks establish freshness,
 not protection against deliberate metadata-preserving tampering. Close editors
