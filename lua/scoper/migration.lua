@@ -18,6 +18,15 @@ local function marker(store)
 end
 local function read_marker(store)
   local data = regular(marker(store))
+  if not data and store.previous_path then
+    -- Importing the old short-name file after a migration would silently
+    -- revive the pre-migration copy. Require reconciliation of that store.
+    local prior = regular(store.previous_path .. ".migration.json")
+    assert(
+      not prior or Host.json.decode(prior).active == false,
+      "previous short-name store has a migration; reconcile before saving: " .. store.previous_path
+    )
+  end
   if not data then return nil end
   assert(not data:find("\0", 1, true), "invalid state migration marker")
   local value = Host.json.decode(data)

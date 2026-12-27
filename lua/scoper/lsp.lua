@@ -192,7 +192,8 @@ local function find_clangd(root, path)
     Path.is_windows and "clangd.exe" or "clangd",
     root or State.root(),
     path or vim.env.PATH,
-    Path.is_windows and require("scoper.mason").clangd or nil
+    Path.is_windows and require("scoper.mason").clangd or nil,
+    root and State.root()
   )
 end
 

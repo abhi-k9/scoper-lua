@@ -279,6 +279,7 @@ function M.new(root, fresh_state, data_dir, options)
 
   return {
     key = key,
+    previous_path = previous ~= key and filename(previous) or nil,
     acquire = acquire_lock,
     release = release_lock,
     legacy_path = legacy_path,

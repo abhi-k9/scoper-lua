@@ -549,6 +549,23 @@ If mode is absent, legacy `lsp.clangd=true` maps to automatic filtered integrati
 `false` disables automatic integration while preserving explicit manual reloads.
 An explicit disabled mode is stricter than that legacy boolean.
 
+### Check which clangd belongs to a project
+
+Scoper compares existing project and clangd directories on disk. Windows
+short names, expanded names, junctions and directory symlinks can all lead
+to the same client. A server marker can sit above or below the working
+directory within a checkout. A nested `.git` directory or worktree file
+separates projects. Including a generated file elsewhere does not grant
+control of its server.
+
+If a build appears in `:ScoperShow` but the file still uses other flags,
+check the attached client's root with `:checkhealth vim.lsp`. Confirm both
+directories exist and point to the intended checkout. A new file can use
+an existing parent directory. For a rootless client, configure a root
+marker or use `lsp.startup = "prepare"` so Scoper can check the buffer
+before assigning a root. After changing a link target, reopen the project
+and check the build before running `:ScoperLspReload`.
+
 ### Select a build
 
 If your project has several builds, run `:ScoperDatabase build/debug` or give
@@ -721,6 +738,13 @@ responsibility.
   drive (or share) of the project, and a drive-relative one (`D:src`)
   is resolved against the project on the same drive, or against that
   drive's current directory.
+- On Windows, available 8.3 names expand for state and comparison. With
+  short names disabled, use the existing long spelling. Scope keys fold
+  ASCII case on Windows, so case-sensitive Windows directories that differ
+  only by case need separate stores. Unix scope keys preserve case.
+- Directory symlinks and junctions retain their logical scope and saved
+  state. Use the spelling recorded in your build for includes. For POSIX
+  project roots and database selections, `link/..` visits the target's parent.
 - Tilde (`~/foo`) is expanded relative to the user's home.
 - Relative include paths are stored relative to the project directory.
   The state filename hashes the normalized absolute project path. Moving a
@@ -746,7 +770,14 @@ can change the state location. Scope names that cannot serve as portable
 directory names use a hashed component in the cache.
 
 `<hash>` is the first 16 hex digits of the sha256 of the project path
-(lower-cased on Windows). State must be a JSON object; arrays and other root
+(expanded short names and lower case on Windows). If only the old short-name
+store exists, open that spelling once and save a scope edit to populate the
+expanded store. An existing expanded store wins. Back up and review separate
+files before reconciling them. If the old short-name store has an active
+migration, reconcile the migrated copy first. Scoper blocks imports from
+the pre-migration file and never merges divergent stores automatically.
+
+State must be a JSON object; arrays and other root
 types are invalid even if their JSON syntax is valid. A corrupt state file is kept
 next to it as `<hash>.json.corrupt-<time>` before Scoper starts over.
 If the backup fails, saves remain blocked so the original data is preserved.

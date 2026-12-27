@@ -334,7 +334,7 @@ end
 -- to the process API also avoids Windows' implicit cwd search.
 -- A package manager can point to a native binary behind a launcher. Apply
 -- the same workspace checks to it before considering the next PATH entry.
-function M.find_program(name, root, path, alternate)
+function M.find_program(name, root, path, alternate, project)
   local uv = Platform.uv
   local separator = M.is_windows and ";" or ":"
   local cwd = uv.cwd()
@@ -353,7 +353,10 @@ function M.find_program(name, root, path, alternate)
       return base
         and (M.is_under(candidate, base) or M.is_under(real, uv.fs_realpath(base) or base))
     end
-    if real and not inside(root) and not inside(cwd) then return candidate end
+    -- The server root, global project and window cwd can all differ.
+    if real and not inside(root) and not inside(cwd) and not inside(project) then
+      return candidate
+    end
   end
   for directory in (path or ""):gmatch("[^" .. separator .. "]+") do
     if M.is_windows then directory = directory:gsub('^"(.*)"$', "%1"):gsub("\\", "/") end

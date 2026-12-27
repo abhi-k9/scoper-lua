@@ -360,6 +360,20 @@ local function new(options)
     return fire_change("database", { "database" }, refreshed)
   end
 
+  -- Compare incoming absolute buffer names and persisted relative includes
+  -- in the same spelling. Expand environment variables only for user input.
+  local function include_paths()
+    local aliases = {}
+    local cwd = Path.expand_short(M.root(), aliases)
+    return cwd,
+      function(path, input)
+        return Path.expand_short(
+          Path.absolute(path, cwd, input and { expand_env = true } or nil),
+          aliases
+        )
+      end
+  end
+
   -- Add directory/path entries to the active scope's include list. Duplicates
   -- are silently skipped. Paths are stored as cwd-relative when possible;
   -- ~ and $VARS in them are expanded.
@@ -373,14 +387,14 @@ local function new(options)
     local scope = M.active_scope()
     if not scope then return 0, {}, refuse_after_sync(refreshed, "missing_scope") end
 
-    local cwd = M.root()
+    local cwd, absolute = include_paths()
     local seen = {}
     for _, existing in ipairs(scope.include) do
-      seen[Path.fold(Path.absolute(existing, cwd))] = true
+      seen[Path.fold(absolute(existing))] = true
     end
     local added, missing = 0, {}
     for _, p in ipairs(paths) do
-      local abs = Path.absolute(p, cwd, { expand_env = true })
+      local abs = absolute(p, true)
       local key = Path.fold(abs)
       if not seen[key] then
         local stored = Path.relative(abs, cwd)
@@ -409,16 +423,16 @@ local function new(options)
     local scope = M.active_scope()
     if not scope then return 0, refuse_after_sync(refreshed, "missing_scope") end
 
-    local cwd = M.root()
+    local _, absolute = include_paths()
     local targets = {}
     for _, p in ipairs(paths) do
-      targets[Path.fold(Path.absolute(p, cwd, { expand_env = true }))] = true
+      targets[Path.fold(absolute(p, true))] = true
     end
 
     local removed = 0
     local kept = {}
     for _, stored in ipairs(scope.include) do
-      if targets[Path.fold(Path.absolute(stored, cwd))] then
+      if targets[Path.fold(absolute(stored))] then
         removed = removed + 1
       else
         table.insert(kept, stored)

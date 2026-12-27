@@ -90,6 +90,10 @@ local function exercise()
   })
   if Path.is_windows and project:find("~", 1, true) then
     local state = require("scoper.state")
+    assert(state.add_paths(file) == 1)
+    assert(state.active_scope().include[1] == "main.cpp")
+    assert(state.add_paths("main.cpp") == 0)
+    assert(state.remove_paths(file) == 1)
     state.add_paths("main.cpp")
     state.set_enabled(true)
     -- A second session opens the expanded spelling. Both editors must use

@@ -46,6 +46,35 @@ describe("Windows short-path scope identity", function()
     end
   )
 
+  it("imports a previous short-name store but refuses an active migration", function()
+    local data = vim.fn.tempname()
+    vim.fn.mkdir(data, "p")
+    local previous = data .. "/" .. require("scoper.util").cwd_hash(Path.key(root)) .. ".json"
+    local options = { state_dir = data, notify = function() end, changed = function() end }
+    local function open()
+      local session = require("scoper.session").new(options)
+      return session, session.load({ root = root })
+    end
+    local ok, err = pcall(function()
+      vim.fn.writefile(
+        { '{"active":"old","enabled":true,"scopes":{"old":{"include":["src"]}}}' },
+        previous
+      )
+      local first, loaded = open()
+      assert.is_true(loaded.persisted)
+      assert.equals("old", first.active_name())
+      assert.are_not.equal(previous, first.store().path())
+      vim.fn.writefile({ '{"version":1,"target":"c:/other"}' }, previous .. ".migration.json")
+      local second, refused = open()
+      assert.is_false(refused.persisted)
+      assert.is_false(second.save())
+      assert.is_false(first.save())
+      assert.equals(0, vim.fn.filereadable(first.store().path()))
+    end)
+    vim.fn.delete(data, "rf")
+    assert.is_true(ok, tostring(err))
+  end)
+
   it("accepts native buffer names expanded from an 8.3 project path", function()
     local match = matcher(nil, { "**/gen/**" })
     assert.is_true(match([[C:\Users\runneradmin\project\src\a.c]]))
