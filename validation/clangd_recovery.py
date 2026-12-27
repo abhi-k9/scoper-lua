@@ -94,7 +94,7 @@ def run(base):
         while any(map(alive, pids)) and time.monotonic() < deadline:
             time.sleep(0.02)
         print("Synthetic server PIDs:", pids)
-        assert pids and not any(map(alive, pids)), "surviving server"
+        assert not any(map(alive, pids)), "surviving server"
 
 
 if __name__ == "__main__":

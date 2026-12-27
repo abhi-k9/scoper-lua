@@ -2,7 +2,7 @@
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 vim.env.SCOPER_STATE_DIR = nil
 local scoper, lsp = require("scoper"), require("scoper.lsp")
-local base, role = vim.fs.normalize(arg[3]), arg[4]
+local base, role = require("scoper.path").normalize(arg[3]), arg[4]
 local root, events = base .. "/project", base .. "/" .. role
 local function marker(name)
   return events .. "/" .. name
