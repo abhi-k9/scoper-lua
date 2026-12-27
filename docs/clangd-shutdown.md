@@ -33,7 +33,9 @@ The symbol control exited in 2 s. These are bounded observations.
 
 With `--single` the program opens one file containing only
 `int f() { return 1; }`, with no header or database. This also reproduced
-the stall on both Linux versions. The twelve-file default makes the
+the stall on both Linux versions. A [native Windows run with 23.1.0](https://github.com/abhi-k9/scoper-lua/actions/runs/52129768360)
+also retained both the single-file and twelve-file children through 8 s.
+Both Windows symbol controls exited with code 0. The twelve-file default makes the
 timing window easier to hit.
 
 ## Confirmed Linux stacks
