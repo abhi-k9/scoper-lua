@@ -38,6 +38,52 @@ also retained both the single-file and twelve-file children through 8 s.
 Both Windows symbol controls exited with code 0. The twelve-file default makes the
 timing window easier to hit.
 
+## Follow-up on Linux x86-64
+
+On Debian 13, all four official builds below stayed alive at 12 seconds in
+both the single-file and twelve-file runs. Each logged a successful exit.
+Each corresponding `--wait-symbols` control exited with code 0. That is one
+trial per combination with the linked script. Archive SHA-256 values were
+checked against the GitHub release assets.
+
+* clangd [22.1.6](https://github.com/clangd/clangd/releases/tag/22.1.6) and
+  [23.1.0](https://github.com/clangd/clangd/releases/tag/23.1.0)
+* [LLVM 23.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-23.1.8)
+  Linux X64 (`8bd1f7f0e771`)
+* clangd [24.0.0git snapshot](https://github.com/clangd/clangd/releases/tag/snapshot_20260913)
+  (`bce20f538caf`)
+
+Separate timed runs with verbose logging and two workers gave the following
+counts. Each trial used a new process and directory. Times in the last
+column measure from the shutdown reply to observing process termination.
+
+| Work before shutdown | 23.1.0 alive at 12 s | 23.1.8 alive at 12 s | Clean exits on both builds |
+| --- | --- | --- | --- |
+| Rapid open, edit, close on one file | 3/3 | 3/3 | None |
+| Same sequence on twelve files | 3/3 | 3/3 | None |
+| Twelve files, request symbols after open without waiting | 3/3 | 3/3 | None |
+| Twelve files, wait for symbols before editing | 0/3 | 0/3 | 565–970 ms |
+| Leave one file open while indexing 64 units | 0/3 | 0/3 | 830–1462 ms |
+| Leave one file open during a large first preamble | 0/3 | 0/3 | 870–1322 ms |
+
+The 18 stalled runs received a shutdown reply in 0.25–11.58 ms. At the
+deadline the single-file case had four threads and the twelve-file case
+had fifteen. On 23.1.8 the single-file worker was waiting in
+`__futex_wait`. In one such run the log showed both AST updates *after*
+the exit message (timestamps and path shortened).
+
+```text
+23.207  <-- textDocument/didClose
+23.207  --> reply:shutdown(99) 0 ms
+23.207  <-- exit
+23.207  LSP finished, exiting with status 0
+23.208  ASTWorker building file /fixture/unit0.cpp version 1 with command clangd fallback
+23.208  ASTWorker building file /fixture/unit0.cpp version 2 with command clangd fallback
+```
+
+The controls change timing and work ordering. The results do not isolate
+a particular race or establish a cause for other editor timeouts.
+
 ## Confirmed Linux stacks
 
 GDB 16.3 sampled the direct child two seconds after exit was sent in a
@@ -77,5 +123,5 @@ trigger. Searches of clangd and LLVM issues, open PRs and shutdown and
 scheduler history found no exact match or verified fix. LLVM's
 [signal handling](https://github.com/llvm/llvm-project/commit/19ac0eaf07)
 and [stdlib indexing fix](https://github.com/llvm/llvm-project/commit/b494f67f67)
-address different paths. The checked LLVM main TUScheduler.cpp matched
-23.1.0 byte for byte.
+address different paths. The checked [LLVM main scheduler](https://github.com/llvm/llvm-project/blob/204332915b12c05e5f21a11245e0573a5481a351/clang-tools-extra/clangd/TUScheduler.cpp)
+matched both 23.1.0 and 23.1.8 byte for byte.

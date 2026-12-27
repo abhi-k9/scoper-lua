@@ -136,12 +136,16 @@ function M.clangd_cmd(extra_args)
   return cmd, info, changed
 end
 
+local function absolute(path)
+  return Path.is_absolute(Path.is_windows and path:gsub("\\", "/") or path)
+end
+
 -- Resolve only at ownership boundaries. In particular, never collapse
 -- link/.. before asking the OS, or infer ownership from two failed lookups.
 -- Keep the on-disk case returned by realpath even on Windows.
 local function directory(path)
   if type(path) ~= "string" or path == "" then return end
-  if not Path.is_absolute(Path.is_windows and path:gsub("\\", "/") or path) then return end
+  if not absolute(path) then return end
   local real = vim.uv.fs_realpath(path)
   if real and Path.is_dir(real) then return Path.normalize(real) end
 end
@@ -462,13 +466,6 @@ function M.reload_clangd(opts)
   if stale_reload(opts) or (opts._root and opts._root ~= State.project_key()) then return end
   -- Requests during preparation share the guard. Once shutdown starts,
   -- the pending refresh is folded into reattachment, never a second stop.
-  if
-    restart_state
-    and restart_state.root == State.project_key()
-    and restart_state.state == "waiting_for_database"
-  then
-    opts._resume = restart_state
-  end
   if M._reloading then
     queue_reload(opts)
     return
@@ -501,13 +498,18 @@ function M._finish_reload()
 end
 
 local function clear_restart()
-  if restart_state and restart_state.cancel then restart_state.cancel() end
+  if restart_state and restart_state.cancel then
+    restart_state.cancel()
+    restart_state.cancel = nil
+  end
   restart_state = nil
 end
 
 local function reattach(state, info)
   state.state = "attaching"
-  local targets = M._reattach(reattach_targets(state.buffers))
+  local buffers = reattach_targets(state.buffers)
+  state.buffers = nil -- From here on only the eligible targets need names.
+  local targets = M._reattach(buffers)
   if restart_state ~= state then return end
   if not targets or #targets == 0 then
     state.state = "idle"
@@ -585,6 +587,8 @@ local function restart_timing()
   return t
 end
 
+local resumable = { stalled = true, exiting = true, waiting_for_database = true }
+
 -- The actual reload logic: filter in the background, then restart. `done`
 -- MUST be called exactly once on every path — it clears the re-entrancy
 -- guard (and replays a queued reload), so the guard also covers the filter.
@@ -592,6 +596,13 @@ end
 function M._start_reload(done, opts)
   local root = State.project_key()
   local project = directory(State.root())
+  -- Capture the targets before yielding to preparation. A late exit can
+  -- deregister the last client while this refresh owns the reload guard.
+  -- A queued request makes this decision only when it actually runs.
+  local state = restart_state
+  if state and resumable[state.state] and state.root == root and state.project == project then
+    opts._resume = state
+  end
   local context, selection = Pipeline.context_key()
   M._filter_async(function(dir, info, changed, _, obsolete, resolved, current, cancelled, reason)
     local ok, err = pcall(function()
@@ -625,6 +636,7 @@ function M._start_reload(done, opts)
       if reason == "invalid_database" and (opts._resume or #our_clients() > 0) then
         local action = "Keeping clangd running."
         if opts._resume then
+          clear_restart() -- A late exit may still be polling for deregistration.
           restart_state = opts._resume
           restart_state.state = "waiting_for_database"
           action = "Reattachment paused."
@@ -729,6 +741,12 @@ function restart(done, opts, context, selection, cmd, info, changed)
     return done()
   end
   local t = restart_timing()
+  -- A bare program may depend on the server's PATH. An explicit absolute
+  -- command can be checked before giving up a working client.
+  if #clients > 0 and absolute(cmd[1]) and not available(cmd[1]) then
+    vim.notify("Scoper LSP: cannot execute " .. cmd[1] .. ". Reload skipped.", vim.log.levels.WARN)
+    return done()
+  end
   M._apply(cmd)
   M._applied_cmd = key
   clear_restart()
@@ -740,7 +758,7 @@ function restart(done, opts, context, selection, cmd, info, changed)
     clients = #clients == 0 and resume and resume.clients or {},
     buffers = resume and resume.buffers or {},
   }
-  if #clients == 0 then
+  if #clients == 0 and #Clangd.remaining(state.clients) == 0 then
     if not opts.auto or resume then
       restart_state = state
       reattach(state, info)

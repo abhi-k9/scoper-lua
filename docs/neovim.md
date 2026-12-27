@@ -657,7 +657,10 @@ check the exact editor, executable and project before closing the affected
 session. Avoid repeated force stops, killing by name or removing index files.
 
 Reloads during shutdown share the same stop. A changed scope or database
-is prepared again before attachment. A project switch drops the old targets.
+is prepared again before attachment. If a delayed exit occurs during that
+refresh, the refresh retains the original targets. A project switch drops them.
+If an absolute clangd executable is unavailable, Scoper warns and skips
+stopping the running client. Correct the path and run `:ScoperLspReload`.
 Only loaded, unchanged C-family buffers without a clangd client are eligible.
 Scoper checks attachment for up to `exit_timeout_ms` after requesting it.
 A failed initialization or a later crash requires an explicit retry.

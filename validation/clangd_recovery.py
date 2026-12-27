@@ -86,7 +86,11 @@ def run(base):
         (base / "reload" / "hold").unlink(missing_ok=True)
         (base / "done").touch()
         for editor in editors:
-            if editor.poll() is None:
+            # On a failed assertion, let the peer reap its server before
+            # falling back to cleanup of the editor we launched.
+            try:
+                editor.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 editor.kill()
                 editor.wait(timeout=5)
         pids = [int(p.name) for p in base.glob("*/*") if p.name.isdecimal() and p.is_file()]

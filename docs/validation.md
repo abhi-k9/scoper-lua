@@ -143,7 +143,8 @@ Neovim on PATH. Two editors share a disposable Git project and have separate
 homes and logs. A synthetic stdio server records launches and protocol events
 by PID. File barriers hold the shutdown response or the process exit. The
 fixture changes the server root to a symlink or Windows junction during
-shutdown. It checks duplicate launches, client IDs, buffers, preserved callbacks,
+shutdown and holds an automatic refresh across late exit and deregistration.
+It checks duplicate launches, client IDs, buffers, preserved callbacks,
 timer completion, crash paths, the second editor and child exit during quit.
 The deliberate failures use exit codes 17 and 18.
 

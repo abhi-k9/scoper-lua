@@ -1071,6 +1071,49 @@ describe("scoper.lsp restart", function()
     assert.equals(vim.log.levels.WARN, notes[#notes].level)
   end)
 
+  it("keeps a running client when the configured absolute executable is missing", function()
+    local mine = fake_client(p.root)
+    require("scoper").config.lsp.cmd = { p.root .. "/missing-clangd" }
+    lsp.reload_clangd()
+    settle()
+    assert.is_nil(mine.stopped_with)
+    assert.is_false(lsp._reloading)
+    assert.equals(1, #notes)
+    assert.is_truthy(notes[1].msg:find("missing-clangd", 1, true))
+  end)
+
+  it("checks a busy editor once when scheduled callbacks can run again", function()
+    local checks, drained = 0, false
+    local cancel = require("scoper.clangd").poll(2, 2000, function()
+      checks = checks + 1
+    end, function() end)
+    -- Pump libuv while ordinary scheduled callbacks are blocked. The marker
+    -- runs after everything queued during that interval, before a new check.
+    vim.wait(60, function()
+      return false
+    end, 1, true)
+    vim.schedule(function()
+      cancel()
+      drained = true
+    end)
+    assert.is_true(vim.wait(1000, function()
+      return drained
+    end, 1))
+    assert.equals(1, checks)
+  end)
+
+  it("requires deregistration and managed exit in either order", function()
+    local clangd = require("scoper.clangd")
+    local mine = fake_client(p.root)
+    local record = { id = mine.id, exited = true }
+    assert.are.same({ mine.id }, clangd.remaining({ record }))
+    record.exited = false
+    exit(mine)
+    assert.are.same({ mine.id }, clangd.remaining({ record }))
+    record.exited = true
+    assert.are.same({}, clangd.remaining({ record }))
+  end)
+
   it("recovers a delayed exit beyond the old budget without duplicate stops", function()
     local cfg = require("scoper").config.lsp
     cfg.shutdown_timeout_ms, cfg.exit_timeout_ms = 10, 200
