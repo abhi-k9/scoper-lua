@@ -16,6 +16,7 @@ local state = require("scoper.session").new({
 local editor = setmetatable({}, { __index = state, __newindex = state })
 local boundaries = {
   "root",
+  "project_key",
   "snapshot",
   "context",
   "query",

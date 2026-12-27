@@ -18,6 +18,7 @@ describe("companion worker compatibility", function()
     local sep = Path.is_windows and ";" or ":"
     local path = table.concat({ ".", "bin", root .. "/bin" }, sep)
     assert.is_nil(Path.find_program(name, root, path))
+    assert.is_nil(Path.find_program(name, root .. "/bin/nested", path, nil, root))
     local program = Path.normalize(vim.v.progpath)
     local dir = vim.fs.dirname(program)
     assert.equals(

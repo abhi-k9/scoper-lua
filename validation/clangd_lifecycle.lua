@@ -197,3 +197,22 @@ for _, id in ipairs(result) do
   Exit.check(id)
 end
 print("Verified native sibling, gated startup, build switch and unchanged refresh")
+
+if not arg[2] then
+  local probe = vim
+    .system({
+      vim.v.progpath,
+      "--headless",
+      "--noplugin",
+      "-u",
+      "NONE",
+      "-i",
+      "NONE",
+      "-l",
+      "validation/project_identity.lua",
+      clangd,
+    }, { text = true })
+    :wait(60000)
+  print(probe.stdout, probe.stderr)
+  assert(probe.code == 0 and probe.signal == 0, "project identity check failed")
+end

@@ -23,6 +23,26 @@ describe("compilation database selection", function()
     path = put(external .. "/custom.json")
     assert.equals(path, Database.resolve(root, { path = path }, {}).path)
   end)
+  it("resolves parent traversal before choosing a project or database on POSIX", function()
+    if Path.is_windows then return end
+    vim.fn.mkdir(external .. "/lib", "p")
+    assert(vim.uv.fs_symlink(external .. "/lib", root .. "/link", { dir = true }))
+    local expected = put(external .. "/compile_commands.json")
+    put(root .. "/compile_commands.json")
+    local real = Path.normalize(vim.uv.fs_realpath(external))
+    local parent = require("scoper.session").resolve_root("link/..", root)
+    assert.equals(real, parent)
+    assert.equals(
+      Path.normalize(vim.uv.fs_realpath(expected)),
+      Database.resolve(root, { path = "link/.." }).path
+    )
+    assert.equals(real .. "/new.json", Path.selection("link/../new.json", root))
+    assert.has_error(function()
+      Path.selection("missing/../compile_commands.json", root)
+    end)
+    assert.equals(root .. "/link", Path.selection("link", root))
+  end)
+
   it("reports a missing explicit selection without silently choosing another build", function()
     put(root .. "/build/compile_commands.json")
     local result = Database.resolve(root, { path = "missing.json" }, {})

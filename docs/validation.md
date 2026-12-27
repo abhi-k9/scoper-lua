@@ -154,6 +154,14 @@ one worker. The fixture checks a clean exit for all three clients, including
 the one replaced by the build switch. The Neovim 0.13 Linux and Windows jobs run both commands when
 the system clangd executable is installed.
 
+The first command also runs [the project alias probe](../validation/project_identity.lua)
+in a separate editor. It compares a Git checkout with its POSIX symlink
+or Windows short name, verifies the running command via `ps` or PowerShell,
+and checks diagnostics, hover, definition and completion before and after
+manual reload. Expect new client and process IDs. Windows requires Python
+for `GetShortPathNameW` and `os.path.samefile`. If no distinct short name
+exists, the probe reports that and exercises a junction.
+
 On Windows, append a third argument to the second command for the path
 to the pinned mason.nvim checkout (see the reference workflow). This run
 copies the real server into a temporary versioned package, restricts the

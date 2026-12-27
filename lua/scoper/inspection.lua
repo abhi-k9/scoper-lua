@@ -122,8 +122,12 @@ function M.reader(retain)
   local previous, locations, partial
   return function(job)
     if not M.current(job) then return nil, M.error("stale") end
-    local key = Cdb.classifier(Path.fold, job.root)
-    local target = Path.fold(job.path)
+    local aliases = {}
+    local function identity(path)
+      return Path.fold(Path.expand_short(path, aliases))
+    end
+    local key = Cdb.classifier(identity, job.root)
+    local target = identity(job.path)
     local ranges, method
     local same = previous
       and previous.root == job.root

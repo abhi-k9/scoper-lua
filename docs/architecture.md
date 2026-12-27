@@ -111,6 +111,27 @@ settings. Trusted executable paths, compiler permissions and Lua callbacks
 stay local to the editor. A saved database selection overrides discovery.
 The CLI’s `scoper config show --json` reports its settings and config paths.
 
+## Choosing a path comparison
+
+- `Path.normalize`, `key`, `is_under` and `key_under` are lexical. Pickers,
+  globs and database filters keep the logical tree, including external sources
+  and paths that do not exist yet. The Windows matcher and command inspector
+  expand repeated short prefixes once per operation.
+- `Path.selection` anchors configured roots and database locations. On POSIX
+  it lets the OS traverse the prefix through the final `..` before cleaning
+  the rest. A missing intermediate directory cannot redirect a selection.
+- `Path.project_key` expands Windows short names for state, locks, cache
+  directories and project comparisons. The session retains the opened key
+  while the snapshot reports the user's root. A resolver can deliberately
+  keep two logical symlink roots separate.
+- The [clangd adapter](../lua/scoper/lsp.lua) checks real directories at
+  launch, preparation and reload boundaries. A Git marker between roots
+  separates checkouts. A transport retains its original directory so a
+  retargeted link cannot transfer a running client. Avoid directory lookups
+  in the shutdown polling loop, per-record classifiers and redraw callbacks.
+- Executable discovery has its own trust checks. Keep the lexical workspace
+  exclusion as well as the resolved one, including for Mason packages.
+
 ## Storage and migration
 
 Both hosts initially use Neovim’s per-project data layout. Projects use
