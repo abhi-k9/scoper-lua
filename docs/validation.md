@@ -136,6 +136,19 @@ job directory and removes it after worker exit, including on cancellation
 and editor shutdown. Readers of the production worker result and the exit
 fixture's PID report wait for successful process exit before opening them.
 
+## Shutdown and recovery
+
+Run `python validation/clangd_recovery.py` on Linux or Windows with Git and
+Neovim on PATH. Two editors share a disposable Git project and have separate
+homes and logs. A synthetic stdio server records launches and protocol events
+by PID. File barriers hold the shutdown response or the process exit. The
+fixture checks replacement client IDs, buffer membership, preserved callbacks,
+timer completion, crash paths, the second editor and child exit during quit.
+The deliberate failures use exit codes 17 and 18.
+
+For the separate upstream behavior, run the
+[standalone clangd reproduction and control](clangd-shutdown.md).
+
 ## Live clangd check
 
 Run from the checkout with absolute paths to trusted executables. The second

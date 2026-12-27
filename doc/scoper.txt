@@ -89,6 +89,15 @@ Build selection                                               *scoper-build*
     reload keeps active clients on a partial write. Check :ScoperShow for
     source, row counts, freshness and worker errors. Native and disabled
     modes skip managed reloads.
+
+    A stalled restart shows the affected client ID in :ScoperShow. Press
+    r to refresh. An exit notification can precede process termination.
+    A delayed managed exit can resume attachment once. Save edits and
+    check :checkhealth vim.lsp before retrying after exit. Never signal
+    a process using a client ID. Inspect the last attempt with:
+>
+    :lua vim.print(require("scoper.lsp").status().restart)
+<
 >
     require('scoper').setup({
       executable = false,

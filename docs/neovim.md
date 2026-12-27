@@ -596,32 +596,53 @@ so it can detect a build tool replacing the file. It also checks the file
 when Neovim regains focus. If the effective database and launch arguments
 are unchanged, an automatic refresh leaves running clients alone.
 
-Other projects' clients remain untouched. Restarting retains graceful-shutdown,
-exit-poll and duplicate-client guards; obsolete project/scope/build work cannot
-restart a newly selected context. Setup disposes owned listeners/watchers and
-restores command/root providers only while Scoper still owns them.
+### Recover a stalled clangd
 
-Restart recovery waits asynchronously for confirmed client exit before reattaching.
-The defaults are `lsp.shutdown_timeout_ms=5000` (grace before requesting forced
-termination) and `lsp.exit_timeout_ms=15000` (additional exit-recovery time).
-Scoper can replace a client on the first poll after it exits. If the client
-is still registered at the final deadline, Scoper reports it and waits for
-you to retry. After it exits, use `:ScoperLspReload`. Retrying while a client
-is already stopping waits for it to exit without sending another stop request.
+Run `:ScoperShow` and press `r` to refresh. The restart section gives the
+client ID, the last protocol milestone and whether Neovim still lists the
+client. For a detailed snapshot use
+`:lua vim.print(require('scoper.lsp').status().restart)`. These numbers are
+Neovim client IDs. Never use them as process IDs.
 
-Both options accept integer milliseconds from 1 to 600000 in setup options or
-`.scoper.json` under `settings.lsp`; `:ScoperConfigExport` preserves explicit
-values. To adjust the budgets, set `shutdown_timeout_ms` and `exit_timeout_ms`
-in the same `lsp` table as `mode`.
+| State | What to do |
+| --- | --- |
+| `stopping` or `exiting` | Wait for exit and deregistration. You can continue editing. |
+| `stalled` | Save your edits. Check `:checkhealth vim.lsp` and `:messages`. Avoid launching a second server. |
+| `refreshing` or `waiting_for_database` | Finish regenerating the selected database. A later refresh or `:ScoperLspReload` can resume. |
+| `attaching` or `attached` | Check the replacement ID. Only initialized clients on surviving buffers count as attached. |
+| `unattached`, `exited` or `failed` | Check server startup and the build selection, then retry with `:ScoperLspReload`. |
+| `idle` | No eligible target needed attachment. Check that clangd is enabled with `vim.lsp.enable()`. |
 
-Scope changes during recovery use the latest configuration; a project change or
-cancelled automatic integration does not reattach the old project's buffers.
-Timing uses elapsed monotonic time, so a busy event loop does not count queued
-timer callbacks as separate elapsed intervals. Forced termination can discard
-unfinished index work; increasing the graceful budget can help large projects.
-On Windows, a shell launcher may complicate child-process termination; these
-budgets do not provide process-tree killing. Prefer a directly configured clangd
-executable if a launcher is confirmed to leave a child running.
+Scoper calls Neovim's `Client:stop()` once for a running client. A client
+already stopping is observed without a second call. The defaults are
+`lsp.shutdown_timeout_ms=5000` for Neovim's graceful stop and
+`lsp.exit_timeout_ms=15000` for additional exit observation. Neovim can
+terminate the transport at the first deadline. This can interrupt index
+writes. Both options accept integer milliseconds from 1 to 600000 under
+`lsp` in setup or `settings.lsp` in `.scoper.json`.
+
+For Scoper's stdio launches, `acknowledged` records the shutdown reply and
+`exit_sent` records a successful notification write. A closing RPC transport
+and clangd's [successful exit log](clangd-shutdown.md) can precede process
+termination. Scoper checks the direct child's exit callback (`exited`, `code`
+and `signal`) and waits for Neovim to remove the client (`registered=false`).
+For clients started outside the adapter, protocol and process observations
+are unavailable. Scoper uses Neovim's exit-driven removal for those clients.
+Prefer a direct executable on Windows. A wrapper's exit cannot establish
+that every descendant has exited.
+
+When the wait expires the poll stops. A later managed exit can trigger one
+bounded check of deregistration and a refresh for the same project. If
+service has not returned after exit, run `:ScoperLspReload`. A server that
+never exits requires investigation outside the plugin. Preserve work and
+check the exact editor, executable and project before closing the affected
+session. Avoid repeated force stops, killing by name or removing index files.
+
+Reloads during shutdown share the same stop. A changed scope or database
+is prepared again before attachment. A project switch drops the old targets.
+Only loaded, unchanged C-family buffers without a clangd client are eligible.
+Scoper checks attachment for up to `exit_timeout_ms` after requesting it.
+A failed initialization or a later crash requires an explicit retry.
 
 Outputs are immutable content-addressed cache objects. Source changes during
 preparation are retried once, then reported. Metadata checks establish freshness,
