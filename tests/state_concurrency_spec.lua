@@ -16,7 +16,10 @@ describe("Scoper cooperating state writers", function()
     vim.fn.mkdir(data, "p")
     vim.env.XDG_DATA_HOME = data
     State = instance()
-    path = vim.fn.stdpath("data") .. "/scoper/" .. Util.cwd_hash(Path.key(State.root())) .. ".json"
+    path = vim.fn.stdpath("data")
+      .. "/scoper/"
+      .. Util.cwd_hash(Path.project_key(State.root()))
+      .. ".json"
     notify, stat, atomic = vim.notify, vim.uv.fs_stat, Util.atomic_write
     notes, processes = {}, {}
     vim.notify = function(message)

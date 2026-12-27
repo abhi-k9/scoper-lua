@@ -199,7 +199,7 @@ end
 print("Verified native sibling, gated startup, build switch and unchanged refresh")
 
 if not arg[2] then
-  local result = vim
+  local probe = vim
     .system({
       vim.v.progpath,
       "--headless",
@@ -213,6 +213,6 @@ if not arg[2] then
       clangd,
     }, { text = true })
     :wait(60000)
-  print(result.stdout, result.stderr)
-  assert(result.code == 0 and result.signal == 0, "project identity check failed")
+  print(probe.stdout, probe.stderr)
+  assert(probe.code == 0 and probe.signal == 0, "project identity check failed")
 end

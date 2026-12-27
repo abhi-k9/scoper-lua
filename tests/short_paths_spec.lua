@@ -33,6 +33,19 @@ describe("Windows short-path scope identity", function()
     return State.build_matcher({ include = include or { "src" }, exclude = exclude or {} }, root)
   end
 
+  it(
+    "shares the project key without changing lexical comparisons or expanding ordinary paths",
+    function()
+      local long = [[C:\Users\runneradmin/project]]
+      assert.are_not.equal(Path.key(root), Path.key(long))
+      assert.equals(Path.project_key(long), Path.project_key(root))
+      assert.equals(1, calls)
+      assert.equals("//server/share", Path.project_key([[\\Server\SHARE]]))
+      assert.equals("c:/é/$home", Path.project_key("C:/é/$HOME"))
+      assert.equals(1, calls)
+    end
+  )
+
   it("accepts native buffer names expanded from an 8.3 project path", function()
     local match = matcher(nil, { "**/gen/**" })
     assert.is_true(match([[C:\Users\runneradmin\project\src\a.c]]))

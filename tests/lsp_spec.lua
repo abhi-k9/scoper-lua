@@ -812,10 +812,44 @@ describe("scoper.lsp clangd config", function()
     lsp._apply(scoped)
     local mine = spawn(p.root .. "/src")
     assert.are.same(scoped, mine.cmd)
-    assert.are.same(scoped, spawn(nil).cmd)
+    assert.is_false(vim.tbl_contains(spawn(nil).cmd, "--compile-commands-dir=/cache/x"))
     local other = spawn(Path.is_windows and "z:/elsewhere" or "/elsewhere").cmd
     assert.equals("clangd", other[1])
     assert.is_false(vim.tbl_contains(other, "--compile-commands-dir=/cache/x"))
+  end)
+
+  it("rejects missing roots, nested repositories and worktree files in either direction", function()
+    local database_flag = "--compile-commands-dir=/cache/x"
+    local nested = p.root .. "/src"
+    vim.fn.mkdir(nested .. "/.git", "p")
+    vim.fn.writefile({ "gitdir: ../.git/worktrees/lib" }, p.root .. "/lib/.git")
+    lsp._apply({ "clangd", database_flag })
+    for _, dir in ipairs({ nested, p.root .. "/lib", p.root .. "/missing", p.root .. "-other" }) do
+      assert.is_false(vim.tbl_contains(spawn(dir).cmd, database_flag))
+    end
+    State.initialize(nested)
+    lsp._apply({ "clangd", database_flag })
+    assert.is_false(vim.tbl_contains(spawn(p.root).cmd, database_flag))
+  end)
+
+  it("checks both directions through a live link and rejects a retargeted root", function()
+    local alias = p.data .. "/linked"
+    local other = p.data .. "/other"
+    local options = { dir = true, junction = Path.is_windows }
+    vim.fn.mkdir(other, "p")
+    assert(vim.uv.fs_symlink(p.root, alias, options))
+    local cmd = { "clangd", "--compile-commands-dir=/cache/x" }
+    lsp._apply(cmd)
+    assert.same(cmd, spawn(alias).cmd)
+    State.initialize(alias)
+    lsp._apply(cmd)
+    assert.same(cmd, spawn(p.root).cmd)
+    assert.equals(0, vim.fn.delete(alias))
+    assert(vim.uv.fs_symlink(other, alias, options))
+    assert.is_false(vim.tbl_contains(spawn(other).cmd, cmd[2]))
+    assert.is_false(vim.tbl_contains(spawn(alias).cmd, cmd[2]))
+    assert.is_nil(lsp.status().effective)
+    assert.equals(0, vim.fn.delete(alias))
   end)
 
   it("does not apply a previous project's command before the new one is ready", function()
@@ -989,6 +1023,19 @@ describe("scoper.lsp restart", function()
     assert.are.same({ buf }, reattached)
     assert.is_truthy(notes[#notes].msg:find("restarted 1 clangd client", 1, true))
     vim.api.nvim_buf_delete(buf, { force = true })
+  end)
+
+  it("leaves rootless clients and linked external checkouts running", function()
+    local other = p.data .. "/elsewhere"
+    local link = p.root .. "/linked"
+    vim.fn.mkdir(other, "p")
+    assert(vim.uv.fs_symlink(other, link, { dir = true, junction = Path.is_windows }))
+    local external, single = fake_client(link), fake_client(nil)
+    lsp.reload_clangd()
+    settle()
+    assert.is_nil(external.stopped_with)
+    assert.is_nil(single.stopped_with)
+    assert.equals(0, vim.fn.delete(link))
   end)
 
   it("neither waits for nor stops a clangd started during the restart", function()

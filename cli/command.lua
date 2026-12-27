@@ -271,8 +271,10 @@ function M.run(args)
       id = request.id
       if request.protocol ~= 1 then fail("expected protocol 1", "unsupported_protocol") end
       path_value(request.project_root, "project_root")
-      root = Path.normalize(request.project_root)
-      if not Path.is_absolute(root) then fail("project_root must be absolute") end
+      if not Path.is_absolute(Path.normalize(request.project_root)) then
+        fail("project_root must be absolute")
+      end
+      root = Path.selection(request.project_root, Path.cwd())
       input = request.input
       if type(input) ~= "table" or Json.is_list(input) then fail("input must be an object") end
       op, options = request.op, { format = "json", version = request.if_version }
@@ -284,7 +286,7 @@ function M.run(args)
       op, input, options = Arguments.parse(args, fail)
       format = options.format
       if options.root then path_value(options.root, "--project-root") end
-      root = Path.absolute(options.root or ".", Path.cwd())
+      root = Path.selection(options.root or ".", Path.cwd())
       if options.state_dir then
         path_value(options.state_dir, "--state-dir")
         options.state_dir = Path.absolute(options.state_dir, Path.cwd())

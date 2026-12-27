@@ -53,15 +53,23 @@ function M.new(root, fresh_state, data_dir, options)
   -- filtered-compile-commands cache off the SAME value; two independent
   -- implementations could drift and silently split one project in two.
   --
-  -- The hash is of Path.key(root) — lower-cased on Windows, where the same
+  -- The hash is of Path.project_key(root) — lower-cased on Windows, where the same
   -- directory is routinely reached as "C:\Proj" and "c:\proj" and would
   -- otherwise get two unrelated state files. A file saved under the
   -- case-sensitive hash (legacy_store_path) is still read and moves to the
   -- new name on the next save; on other platforms both paths are identical.
-  local key = Path.key(root)
-  local state_path = data_dir .. "/" .. Util.cwd_hash(key) .. ".json"
-  local legacy_path = key == root and state_path
-    or data_dir .. "/" .. Util.cwd_hash(root) .. ".json"
+  local key = Path.project_key(root)
+  local function filename(value)
+    return data_dir .. "/" .. Util.cwd_hash(value) .. ".json"
+  end
+  local state_path = filename(key)
+  -- Prefer the expanded store. A first visit via the old short spelling
+  -- can still import the previous folded or original case-sensitive file.
+  local legacy_path = key == root and state_path or filename(root)
+  local previous = Path.key(root)
+  if previous ~= key and Host.uv.fs_lstat(filename(previous)) then
+    legacy_path = filename(previous)
+  end
 
   -- Content identity of the state this instance actually read or published.
   -- Mutation frequency is low and state is small, so compare the contents rather
@@ -270,6 +278,7 @@ function M.new(root, fresh_state, data_dir, options)
   end
 
   return {
+    key = key,
     acquire = acquire_lock,
     release = release_lock,
     legacy_path = legacy_path,

@@ -49,18 +49,27 @@ local function exercise()
   run({ "git", "init", "-q", root })
   local project = alias()
   local file = root .. "/main.cpp"
-  vim.fn.writefile(
-    { "#ifdef MANAGED", "#error MANAGED_BUILD", "#else", "#error NATIVE_BUILD", "#endif" },
-    file
-  )
-  vim.fn.writefile(
-    {
-      vim.json.encode({
-        { directory = root, file = file, arguments = { "clang++", "-DMANAGED", "-c", file } },
-      }),
-    },
-    root .. "/build debug/compile_commands.json"
-  )
+  local options = { dir = true, junction = Path.is_windows }
+  local linked = base .. "/tool alias"
+  assert(vim.uv.fs_symlink(root, linked, options))
+  local tool = Path.is_windows and "scoper.exe" or "scoper"
+  assert(vim.fn.writefile({ "untrusted" }, root .. "/" .. tool) == 0)
+  assert(vim.uv.fs_chmod(root .. "/" .. tool, 493))
+  assert(not Path.find_program(tool, project, linked))
+  vim.fn.writefile({
+    "int alias_target() { return 42; }",
+    "int use() { return alias_target(); }",
+    "#ifdef MANAGED",
+    "#error MANAGED_BUILD",
+    "#else",
+    "#error NATIVE_BUILD",
+    "#endif",
+  }, file)
+  vim.fn.writefile({
+    vim.json.encode({
+      { directory = root, file = file, arguments = { "clang++", "-DMANAGED", "-c", file } },
+    }),
+  }, root .. "/build debug/compile_commands.json")
   vim.lsp.config("clangd", {
     root_markers = { ".git" },
     filetypes = { "cpp" },
@@ -79,6 +88,24 @@ local function exercise()
     compilation_database = { path = "build debug" },
     lsp = { mode = "selected", clangd_args = {}, watch = false },
   })
+  if Path.is_windows and project:find("~", 1, true) then
+    local state = require("scoper.state")
+    state.add_paths("main.cpp")
+    state.set_enabled(true)
+    -- A second session opens the expanded spelling. Both editors must use
+    -- the same lock, and edits from either side must survive the next save.
+    local peer = require("scoper.session").new({ notify = error, changed = function() end })
+    assert(peer.load({ root = root }).persisted)
+    assert(peer.store().path() == state.store().path())
+    assert(peer.is_in_scope(file))
+    peer.add_excludes("generated")
+    state.add_paths("second.cpp")
+    assert(vim.tbl_contains(state.active_scope().exclude, "generated"))
+    local original = state.context()
+    scoper.patch({ project = { root = root } })
+    assert(original.revision == state.context().revision)
+    scoper.patch({ project = { root = project } })
+  end
   vim.lsp.enable("clangd")
   vim.cmd.edit(vim.fn.fnameescape(file))
   vim.bo.filetype = "cpp"
@@ -108,18 +135,34 @@ local function exercise()
     else
       command = run({ "ps", "-ww", "-p", tostring(pid), "-o", "args=" })
     end
-    print(
-      vim.inspect({
-        project = project,
-        root = client.root_dir,
-        id = client.id,
-        pid = pid,
-        buffers = client.attached_buffers,
-        command = command,
-        diagnostic = diagnostic,
-      })
-    )
+    print(vim.inspect({
+      project = project,
+      root = client.root_dir,
+      id = client.id,
+      pid = pid,
+      buffers = client.attached_buffers,
+      command = command,
+      diagnostic = diagnostic,
+    }))
     assert(client.attached_buffers[buf])
+    local function request(method, column)
+      local reply, err = client:request_sync("textDocument/" .. method, {
+        textDocument = { uri = vim.uri_from_bufnr(buf) },
+        position = { line = 1, character = column },
+      }, 5000, buf)
+      assert(reply and not reply.err, vim.inspect(reply or err))
+      return reply.result
+    end
+    assert(vim.inspect(request("hover", 22)):find("alias_target", 1, true))
+    local target = request("definition", 22)[1]
+    assert((target.range or target.targetRange).start.line == 0)
+    local items = request("completion", 25)
+    assert(
+      vim.iter(items.items or items):any(function(item)
+        return item.label:find("alias_target", 1, true)
+      end),
+      vim.inspect(items)
+    )
     return client.id,
       pid,
       diagnostic == "MANAGED_BUILD" and command:find("--compile-commands-dir=", 1, true)

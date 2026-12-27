@@ -153,11 +153,17 @@ local function cmp_key(s)
   end
 end
 
--- Identity of a path for equality / dedupe / hashing: normalized, and
+-- Lexical identity for equality / dedupe / hashing: normalized, and
 -- lower-cased on Windows, so "Src" and "src",
 -- or "C:/Proj" and "c:/proj", are the same entry there.
 function M.key(path)
   return cmp_key(M.normalize(path))
+end
+
+-- A short name is another spelling of the same logical directory. Keep
+-- deliberate symlink roots distinct for scope storage and picker results.
+function M.project_key(root)
+  return cmp_key(M.expand_short(M.normalize(root)))
 end
 
 -- Comparison form of a path that is already normalized (cheaper than key()
@@ -253,6 +259,27 @@ function M.absolute(path, base, opts, base_cache)
 end
 
 -- ---------------------------------------------------------------------------
+-- Project roots and database selectors name filesystem objects. On POSIX
+-- the kernel follows a link before "..". Resolve through the last parent
+-- component before normalizing, leaving a possibly missing suffix literal.
+-- Never invent a valid selection by cancelling a missing directory with "..".
+function M.selection(path, base)
+  if not M.is_windows and path:find("..", 1, true) then
+    local raw = path
+    if raw:sub(1, 2) ~= "~/" and not M.is_absolute(raw) then raw = base .. "/" .. raw end
+    local prefix, suffix = (raw .. "/"):match("^(.*/%.%.)/(.*)$")
+    if prefix then
+      if prefix:sub(1, 2) == "~/" then
+        prefix = assert(Platform.uv.os_homedir()) .. prefix:sub(2)
+      end
+      local resolved, err = Platform.uv.fs_realpath(prefix)
+      assert(resolved, err)
+      return M.normalize(resolved .. "/" .. suffix)
+    end
+  end
+  return M.absolute(path, base)
+end
+
 -- True iff `child` is `parent` or a descendant of `parent`. Both paths are
 -- normalized inside; callers don't need to pre-normalize.
 --

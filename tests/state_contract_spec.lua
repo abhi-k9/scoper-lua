@@ -5,7 +5,10 @@ describe("Scoper state contracts", function()
   local State, Scoper, root, data, previous, old_data, notify, atomic, group
 
   local function path()
-    return vim.fn.stdpath("data") .. "/scoper/" .. Util.cwd_hash(Path.key(State.root())) .. ".json"
+    return vim.fn.stdpath("data")
+      .. "/scoper/"
+      .. Util.cwd_hash(Path.project_key(State.root()))
+      .. ".json"
   end
 
   local function write(document)
@@ -61,7 +64,7 @@ describe("Scoper state contracts", function()
     })
     State.set_database("../build/compile_commands.json")
     local current = State.context()
-    assert.equals(current.root, Path.key(event.root))
+    assert.equals(current.root, Path.project_key(event.root))
     assert.equals(current.scope, event.scope)
     assert.equals(current.revision, event.revision)
     assert.equals(current.database, event.database)

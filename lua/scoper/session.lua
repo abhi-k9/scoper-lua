@@ -39,7 +39,7 @@ local function resolve_root(resolver, cwd)
   if type(resolver) == "function" then chosen = resolver(cwd) end
   if chosen == nil or chosen == false or chosen == "" then return cwd end
   assert(type(chosen) == "string", "Scoper project.root must resolve to a path string")
-  return Path.absolute(chosen, cwd)
+  return Path.selection(chosen, cwd)
 end
 
 local function new(options)
@@ -103,6 +103,12 @@ local function new(options)
 
   function M.root()
     return root or M.resolve_root()
+  end
+
+  -- Use the key captured when the store opened, even if an alias has
+  -- since changed. Observation and explicit reload resolve it again.
+  function M.project_key()
+    return store and store.key or Path.project_key(M.root())
   end
 
   local function ensure_store()
@@ -185,7 +191,7 @@ local function new(options)
 
   function M.load(opts)
     opts = opts or {}
-    local next_root = opts.root and Path.absolute(opts.root, Path.cwd()) or M.resolve_root()
+    local next_root = opts.root and Path.selection(opts.root, Path.cwd()) or M.resolve_root()
     return load_store(next_root, Store.open(next_root, fresh_state, options), opts.quiet)
   end
 
@@ -207,7 +213,7 @@ local function new(options)
   end
 
   function M.initialize(next_root)
-    next_root = next_root and Path.absolute(next_root, Path.cwd()) or M.resolve_root()
+    next_root = next_root and Path.selection(next_root, Path.cwd()) or M.resolve_root()
     local next_store = Store.open(next_root, fresh_state, options)
     if
       store
@@ -322,7 +328,7 @@ local function new(options)
     -- A canceled picker has no subsequent mutator to announce a refresh.
     if sync() then fire_change("refresh", refresh_fields) end
     return {
-      root = Path.key(M.root()),
+      root = M.project_key(),
       scope = M.active_name(),
       revision = revision,
       database = M.database(),
@@ -345,7 +351,7 @@ local function new(options)
   function M.set_database(path)
     assert(path == nil or type(path) == "string", "database selection must be a path or nil")
     local refreshed = sync()
-    local next_path = path and path ~= "" and Path.absolute(path, M.root()) or nil
+    local next_path = path and path ~= "" and Path.selection(path, M.root()) or nil
     if unchanged(next_path == M.database()) then
       return refuse_after_sync(refreshed, "unchanged")
     end
