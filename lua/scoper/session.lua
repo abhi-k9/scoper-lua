@@ -363,15 +363,12 @@ local function new(options)
   -- Compare incoming absolute buffer names and persisted relative includes
   -- in the same spelling. Expand environment variables only for user input.
   local function include_paths()
-    local aliases = {}
-    local cwd = Path.expand_short(M.root(), aliases)
-    return cwd,
-      function(path, input)
-        return Path.expand_short(
-          Path.absolute(path, cwd, input and { expand_env = true } or nil),
-          aliases
-        )
-      end
+    local aliases, cwd = {}, M.root()
+    local function absolute(path, input)
+      local raw = Path.absolute(path, cwd, input and { expand_env = true } or nil)
+      return Path.expand_short(raw, aliases), raw
+    end
+    return Path.expand_short(cwd, aliases), absolute
   end
 
   -- Add directory/path entries to the active scope's include list. Duplicates
@@ -394,17 +391,22 @@ local function new(options)
     end
     local added, missing = 0, {}
     for _, p in ipairs(paths) do
-      local abs = absolute(p, true)
+      local abs, raw = absolute(p, true)
       local key = Path.fold(abs)
       if not seen[key] then
         local stored = Path.relative(abs, cwd)
         -- Only absolute expressions resolve existing bracket components as
         -- literals. Relativizing one would silently turn it into a class.
-        if stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)) then stored = abs end
+        if
+          Path.is_absolute(stored)
+          or (stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)))
+        then
+          stored = raw
+        end
         seen[key] = true
         table.insert(scope.include, stored)
         added = added + 1
-        if not Path.is_glob(p) and not Host.uv.fs_stat(abs) then table.insert(missing, stored) end
+        if not Path.is_glob(p) and not Host.uv.fs_stat(raw) then table.insert(missing, stored) end
       end
     end
 
