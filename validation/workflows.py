@@ -94,6 +94,9 @@ def exercise(executable, nvim):
         assert invoke("scope", "explain", "file.cpp")["reason"] == "disabled"
         assert "--if-version" in invoke("--help")["usage"]
         forbidden = dict(protocol=1, id="help", op="help", project_root=str(project), input={})
+        broken = json.dumps(forbidden).replace('"help"', r'"\ud83d\u0061\ude80"', 1)
+        assert invoke("api", "--protocol", "1", stdin=broken.encode(),
+                      expected=2)["code"] == "invalid_json"
         assert invoke("api", "--protocol", "1", stdin=json.dumps(forbidden).encode(),
                       expected=2)["code"] == "unsupported_operation"
         caps = invoke("version")["capabilities"]

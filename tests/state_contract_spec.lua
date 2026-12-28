@@ -41,6 +41,25 @@ describe("Scoper state contracts", function()
     vim.fn.delete(data, "rf")
   end)
 
+  it("requires adjacent UTF-16 surrogate escapes in state strings and keys", function()
+    local decode = require("scoper.state_json").decode
+    assert.has_error(function()
+      decode([[{"\ud83d\u0061\ude80":1}]])
+    end)
+    assert.equals("a🚀", decode([["\u0061\ud83d\ude80"]]))
+  end)
+
+  it("isolates a malformed escape from the next state read", function()
+    local decode = require("scoper.state_json").decode
+    assert.has_error(function()
+      decode([["\ud83d\u12"]])
+    end)
+    assert.has_error(function()
+      decode([["\ude80"]])
+    end)
+    assert.equals("🚀", decode([["\ud83d\ude80"]]))
+  end)
+
   it("returns isolated snapshots and revisioned same-name edits", function()
     local before = State.context()
     State.add_paths("src")

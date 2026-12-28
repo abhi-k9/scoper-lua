@@ -237,10 +237,16 @@ local function newdecoder(object, exact_number)
 	local function f_str_subst(ch, ucode)
 		if ch == 'u' then
 			local c1, c2, c3, c4, rest = byte(ucode, 1, 5)
+			if not c4 then
+				decode_error("incomplete unicode escape")
+			end
 			ucode = f_str_hextbl[c1-47] * 0x1000 +
 			        f_str_hextbl[c2-47] * 0x100 +
 			        f_str_hextbl[c3-47] * 0x10 +
 			        f_str_hextbl[c4-47]
+			if f_str_surrogate_prev ~= 0 and (ucode < 0xDC00 or ucode >= 0xE000) then
+				surrogate_first_error()
+			end
 			if ucode ~= inf then
 				if ucode < 0x80 then  -- 1byte
 					if rest then
@@ -269,15 +275,11 @@ local function newdecoder(object, exact_number)
 					end
 					return char(c1, c2, c3)
 				elseif 0xD800 <= ucode and ucode < 0xDC00 then  -- surrogate pair 1st
-					if f_str_surrogate_prev == 0 then
-						f_str_surrogate_prev = ucode
-						if not rest then
-							return ''
-						end
+					if rest then
 						surrogate_first_error()
 					end
-					f_str_surrogate_prev = 0
-					surrogate_first_error()
+					f_str_surrogate_prev = ucode
+					return ''
 				else  -- surrogate pair 2nd
 					if f_str_surrogate_prev ~= 0 then
 						ucode = 0x10000 +
@@ -354,6 +356,8 @@ local function newdecoder(object, exact_number)
 			-- As we need to ensure that every first surrogate pair byte is
 			-- immediately followed by second one, we grab upto 5 characters and
 			-- check the last for this purpose.
+			-- A previous gsub may have raised before consuming a low surrogate.
+			f_str_surrogate_prev = 0
 			str = gsub(str, '\\(.)([^\\]?[^\\]?[^\\]?[^\\]?[^\\]?)', f_str_subst)
 			if f_str_surrogate_prev ~= 0 then
 				f_str_surrogate_prev = 0
