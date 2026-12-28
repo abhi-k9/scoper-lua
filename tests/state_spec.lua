@@ -45,6 +45,28 @@ describe("scoper.state", function()
 
   ---------------------------------------------------------------------------
   describe("add_paths / remove_paths", function()
+    it("keeps literal and class includes distinct when adding and removing either", function()
+      local root = Path.normalize(data_root .. "/project")
+      local literal = root .. "/lib[ab]"
+      vim.fn.mkdir(literal, "p")
+      State.load({ root = root })
+      State.set_enabled(true)
+      local pattern = "lib[ab]/*.cpp"
+      local absolute = literal .. "/*.cpp"
+      local added = State.add_paths({ pattern, absolute, pattern, absolute })
+      assert.equals(2, added)
+      State.load({ root = root })
+      assert.is_true(State.is_in_scope("lib[ab]/a.cpp"))
+      assert.is_true(State.is_in_scope("liba/a.cpp"))
+      assert.equals(1, State.remove_paths(pattern))
+      assert.is_true(State.is_in_scope("lib[ab]/a.cpp"))
+      assert.is_false(State.is_in_scope("liba/a.cpp"))
+      assert.equals(1, State.add_paths(pattern))
+      assert.equals(1, State.remove_paths(absolute))
+      assert.is_false(State.is_in_scope("lib[ab]/a.cpp"))
+      assert.is_true(State.is_in_scope("liba/a.cpp"))
+    end)
+
     it("preserves absolute literal bracket includes under the project across reloads", function()
       local root = Path.normalize(data_root .. "/project")
       local literal = root .. "/lib[ab]"

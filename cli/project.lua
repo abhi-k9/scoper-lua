@@ -215,11 +215,12 @@ function M.run(project, op, input, expected)
     -- Only bulk edits report per-operand changes. Capture membership before
     -- the edit without copying the entire scope and its extension fields.
     local kind = input.paths and op:match("^[^.]+")
+    local resolve = kind == "include" and state.include_resolver()
     local seen = {}
     if kind then
       for _, path in ipairs(state.active_scope()[kind]) do
         -- Stored names are literal, even if an environment variable now exists.
-        local key = kind == "include" and Path.fold(Path.absolute(path, project.root)) or path
+        local key = resolve and resolve(path) or path
         seen[key] = true
       end
     end
@@ -239,9 +240,7 @@ function M.run(project, op, input, expected)
       local items = {}
       local adding = op:match("%.add$") ~= nil
       for _, path in ipairs(arg) do
-        local k = kind == "include"
-            and Path.fold(Path.absolute(path, project.root, { expand_env = true }))
-          or path
+        local k = resolve and resolve(path, true) or path
         items[#items + 1] = { path = path, changed = (seen[k] == true) ~= adding }
         seen[k] = adding
       end

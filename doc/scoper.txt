@@ -32,6 +32,8 @@ Scope management                                             *scoper-scopes*
     Edit includes. Clear keeps exclusions. An empty list admits all paths
     before exclusions. Glob examples include src/**/*.cpp and lib/[ab].c.
     For an existing literal bracket directory use an absolute include.
+    Relative lib[ab] matches liba and libb. Both rules can coexist. Remove
+    each with the same absolute or relative form used to add it.
     Use forward slashes for Windows globs. Stored paths preserve spelling.
     Files outside the root are checked against each admitting include.
 

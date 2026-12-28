@@ -82,8 +82,9 @@ three shapes:
 
 An existing `lib[ab]` directory can be selected literally by its absolute
 path, including under the project root. A relative `lib[ab]/*.cpp` keeps
-its character-class meaning. Remove and re-add an old relative rule as an
-absolute path to change its interpretation. Existing state is left intact.
+its character-class meaning. You can keep both rules. Use the same absolute
+or relative form with `:ScoperRemove` to remove one independently. To change
+a relative rule to a literal, remove it and add the absolute path.
 
 | Command | What |
 |---|---|

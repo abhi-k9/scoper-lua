@@ -360,15 +360,25 @@ local function new(options)
     return fire_change("database", { "database" }, refreshed)
   end
 
-  -- Compare incoming absolute buffer names and persisted relative includes
-  -- in the same spelling. Expand environment variables only for user input.
-  local function include_paths()
-    local aliases, cwd = {}, M.root()
-    local function absolute(path, input)
-      local raw = Path.absolute(path, cwd, input and { expand_env = true } or nil)
-      return Path.expand_short(raw, aliases), raw
+  -- Share include identity with CLI per-operand reporting. Relative bracket
+  -- expressions are classes even if the identical absolute directory exists.
+  -- Keep the distinction stable when that directory appears or disappears.
+  function M.include_resolver()
+    local aliases, base = {}, M.root()
+    local cwd = Path.expand_short(base, aliases)
+    return function(path, input)
+      local opts = input and { expand_env = true } or nil
+      local raw = Path.absolute(path, base, opts)
+      local abs = Path.expand_short(raw, aliases)
+      local stored = Path.relative(abs, cwd)
+      if
+        Path.is_absolute(stored)
+        or (stored:find("[", 1, true) and Path.is_absolute(Path.normalize(path, opts)))
+      then
+        return Path.fold(abs), raw, raw
+      end
+      return Path.fold(stored), stored, raw
     end
-    return Path.expand_short(cwd, aliases), absolute
   end
 
   -- Add directory/path entries to the active scope's include list. Duplicates
@@ -384,25 +394,15 @@ local function new(options)
     local scope = M.active_scope()
     if not scope then return 0, {}, refuse_after_sync(refreshed, "missing_scope") end
 
-    local cwd, absolute = include_paths()
+    local resolve = M.include_resolver()
     local seen = {}
     for _, existing in ipairs(scope.include) do
-      seen[Path.fold(absolute(existing))] = true
+      seen[resolve(existing)] = true
     end
     local added, missing = 0, {}
     for _, p in ipairs(paths) do
-      local abs, raw = absolute(p, true)
-      local key = Path.fold(abs)
+      local key, stored, raw = resolve(p, true)
       if not seen[key] then
-        local stored = Path.relative(abs, cwd)
-        -- Only absolute expressions resolve existing bracket components as
-        -- literals. Relativizing one would silently turn it into a class.
-        if
-          Path.is_absolute(stored)
-          or (stored:find("[", 1, true) and Path.is_absolute(Path.normalize(p)))
-        then
-          stored = raw
-        end
         seen[key] = true
         table.insert(scope.include, stored)
         added = added + 1
@@ -417,24 +417,23 @@ local function new(options)
     return added, missing, refuse_after_sync(refreshed, "unchanged")
   end
 
-  -- Remove paths from the active scope's include list. Matches both stored
-  -- form and normalized absolute form.
+  -- Use the same identity for removal, including Windows aliases.
   function M.remove_paths(paths)
     local refreshed = sync()
     if type(paths) == "string" then paths = { paths } end
     local scope = M.active_scope()
     if not scope then return 0, refuse_after_sync(refreshed, "missing_scope") end
 
-    local _, absolute = include_paths()
+    local resolve = M.include_resolver()
     local targets = {}
     for _, p in ipairs(paths) do
-      targets[Path.fold(absolute(p, true))] = true
+      targets[resolve(p, true)] = true
     end
 
     local removed = 0
     local kept = {}
     for _, stored in ipairs(scope.include) do
-      if targets[Path.fold(absolute(stored))] then
+      if targets[resolve(stored)] then
         removed = removed + 1
       else
         table.insert(kept, stored)

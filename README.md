@@ -44,6 +44,10 @@ scoper status --json
 With a current build, run `scoper scope explain src/generated/viewport.cpp`.
 The explanation should name `src` and `**/generated/**`. The path need not exist.
 
+For a directory named `lib[ab]`, use its quoted absolute path to [include
+it literally](docs/interface.md#explain-a-path). The relative pattern
+`lib[ab]` selects `liba` and `libb`.
+
 Expect files under `src` with generated directories excluded. A grep with no matches exits with code 1. Run `scoper scope disable` to turn filtering off while keeping the saved scope.
 
 For an unpacked release, put these lines in your Neovim configuration and replace the path with the directory containing `lua/`, `plugin/` and `bin/`.

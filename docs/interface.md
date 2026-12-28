@@ -34,7 +34,9 @@ If search cannot start, check `scoper doctor --json` and the installation.
 
 For an existing directory named `lib[ab]`, pass its quoted absolute path to
 `include add` to select it literally. The relative pattern `lib[ab]` matches
-`liba` and `libb`. Use `scope explain` to check the persisted interpretation.
+`liba` and `libb`. Both rules can coexist. Use the same form with
+`include remove` to remove just that rule. Quote both forms to prevent shell
+expansion. Use `scope explain` to check the persisted interpretation.
 
 For a scope that includes `src` and excludes `**/generated/**`, run
 `scoper scope explain src/generated/a.cpp --json`. The result inside the

@@ -134,7 +134,19 @@ def exercise(executable, nvim):
         invoke("include", "add", str(literal))
         invoke("scope", "enable")
         assert invoke("scope", "match", "lib[ab]/a.c", "liba/a.c")["matches"] == [True, False]
+        pattern = "lib[ab]/*.c"
+        absolute = str(literal / "*.c")
+        changes = invoke("include", "add", absolute, pattern, absolute)
+        assert changes["count"] == 2
+        assert [item["changed"] for item in changes["items"]] == [True, True, False]
+        env["SCOPER_WORKFLOW_ROOT"] = str(project)
+        removed = invoke("include", "remove", "$SCOPER_WORKFLOW_ROOT/lib[ab]/*.c", absolute)
+        assert removed["count"] == 1
+        assert [item["changed"] for item in removed["items"]] == [True, False]
+        del env["SCOPER_WORKFLOW_ROOT"]
         invoke("include", "remove", str(literal))
+        assert invoke("scope", "match", "lib[ab]/a.c", "liba/a.c")["matches"] == [False, True]
+        invoke("include", "remove", pattern)
         # Stored paths stay literal when an environment variable is later set.
         variable = "SCOPER_WORKFLOW_LITERAL"
         env.pop(variable, None)
